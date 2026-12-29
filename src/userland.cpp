@@ -1,6 +1,9 @@
 #include "userland.h"
 
 #include <dirent.h>
+#include <mach/mach.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -144,6 +147,8 @@ GuestThread::GuestThread(Process& p, int t, std::size_t slot) : proc(p), tid(t),
 }
 
 void GuestThread::run() {
+    machThread = mach_thread_self();
+    if (proc.opt.highPriority) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);  // the guest's own priority requests are ignored; see Options
     while (!proc.dead && !done) {
         ticks_ = 1u << 24;
         jit->Run();
@@ -429,6 +434,18 @@ std::vector<std::pair<int, std::string>> Process::guestWhere() {
         for (auto g = regions_.rbegin(); g != regions_.rend(); ++g) if (pc >= g->lo && pc < g->hi) { char b[32]; std::snprintf(b, sizeof b, "+0x%llx", static_cast<unsigned long long>(pc - g->lo + g->off)); w = g->path + b; break; }
         if (w == ub && pc >= 0x10000 && pc < brk_ + 0x10000000) { char b[32]; std::snprintf(b, sizeof b, "exe/ld 0x%x", pc); w = b; }
         v.push_back({t->tid, w});
+    }
+    return v;
+}
+
+std::vector<std::pair<int, double>> Process::guestCpuSeconds() {
+    std::vector<std::pair<int, double>> v;
+    std::lock_guard lk(threadsMu_);
+    for (auto& t : threads_) {
+        thread_basic_info_data_t i{};
+        mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+        if (t->machThread && !t->exited && thread_info(t->machThread, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&i), &n) == KERN_SUCCESS)
+            v.push_back({t->tid, i.user_time.seconds + i.user_time.microseconds / 1e6 + i.system_time.seconds + i.system_time.microseconds / 1e6});
     }
     return v;
 }

@@ -5,6 +5,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "BarStyle.h"
 #include "PanelView.h"
 
 class ScProcessor;
@@ -37,16 +38,21 @@ public:
     void resized() override;
 
 private:
-    static constexpr int kBarHeight = 30, kKeyboardHeight = 70;
+    // The piano under the panel: a fixed share of the panel's width tall, as in the other SCHMERZPUNKT plugin (112 / 1740).
+    static constexpr int kBarHeight = 30, kKeyboardHeight = static_cast<int>(PanelView::kWidth * 112.0 / 1740.0 + 0.5);
     static constexpr int kDesignWidth = PanelView::kWidth, kDesignHeight = kBarHeight + PanelView::kHeight + kKeyboardHeight;
     void timerCallback() override;
     void chooseFolder();
     void showLatencyMenu();
+    void showPresetMenu();
 
+    // The top bar: title, version, status, and the two pills. It is added above the panel so that the panel does not take its clicks.
+    struct Bar : juce::Component { void paint(juce::Graphics& g) override; };
     ScProcessor& processor_;
     juce::Component root_;
-    juce::Label status_;
-    juce::TextButton folder_{"folder"}, latency_{"latency"};
+    Bar bar_;
+    juce::Label status_, version_;
+    bar::Button folder_{"folder"}, latency_{"latency"}, preset_{"preset"};
     std::unique_ptr<juce::FileChooser> chooser_;
     PanelView panel_;
     ScreenView screen_;

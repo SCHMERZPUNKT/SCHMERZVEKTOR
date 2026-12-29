@@ -3,6 +3,7 @@
 // pitch of each take and writes them as WAV files.
 //   plugintest <plugin.vst3> <out-prefix>        PT_RATE=48000 (host sample rate), PT_BLOCK=512
 #include <chrono>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,7 +103,86 @@ void playNote(Host& host, juce::AudioBuffer<float>& take) {
 }
 }  // namespace
 
+// Offline render from a fresh instance, started at once (as a bounce does): a note on at sample `on`, off one second later.
+juce::AudioBuffer<float> bounce(juce::AudioPluginFormatManager& formats, const juce::String& path, int block, int on, double seconds, bool declare,
+                                const std::function<void(juce::AudioPluginInstance&)>& beforeStart = nullptr) {
+    auto plugin = load(formats, path);
+    const int total = static_cast<int>(seconds * kRate);
+    juce::AudioBuffer<float> out(2, (total + block - 1) / block * block);
+    if (!plugin) return out;
+    if (beforeStart) beforeStart(*plugin);
+    plugin->setPlayConfigDetails(0, 2, kRate, block);
+    plugin->prepareToPlay(kRate, block);
+    plugin->setNonRealtime(declare);
+    juce::AudioBuffer<float> buffer(2, block);
+    for (int pos = 0; pos < total; pos += block) {
+        juce::MidiBuffer midi;
+        const int off = on - pos, offEnd = on + static_cast<int>(kRate) - pos;
+        if (off >= 0 && off < block) midi.addEvent(juce::MidiMessage::noteOn(1, 60, static_cast<juce::uint8>(100)), off);
+        if (offEnd >= 0 && offEnd < block) midi.addEvent(juce::MidiMessage::noteOff(1, 60), offEnd);
+        buffer.clear();
+        plugin->processBlock(buffer, midi);
+        for (int ch = 0; ch < 2; ++ch) out.copyFrom(ch, pos, buffer, ch, 0, block);
+    }
+    plugin->releaseResources();
+    return out;
+}
+
 int main(int argc, char** argv) {
+    if (argc >= 3 && std::getenv("PT_PRESET")) {  // presets as host programs: names, selection, saved state
+        juce::ScopedJuceInitialiser_GUI juce;
+        juce::AudioPluginFormatManager formats;
+        juce::addDefaultFormatsToManager(formats);
+        {
+            auto plugin = load(formats, argv[1]);
+            if (!plugin) return 1;
+            std::printf("programs: %d; #1 \"%s\", #6 \"%s\", #41 \"%s\", #150 \"%s\"\n", plugin->getNumPrograms(), plugin->getProgramName(0).toRawUTF8(),
+                        plugin->getProgramName(5).toRawUTF8(), plugin->getProgramName(40).toRawUTF8(), plugin->getProgramName(149).toRawUTF8());
+        }
+        juce::MemoryBlock saved;
+        const auto a = bounce(formats, argv[1], 512, 2000, 3.0, true);                                                   // the default preset
+        const auto b = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });   // preset 41 chosen from the host
+        const auto c = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(149); });  // preset 150: the last bank
+        {
+            auto plugin = load(formats, argv[1]);
+            plugin->setCurrentProgram(40);
+            plugin->getStateInformation(saved);
+        }
+        const auto d = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize())); });
+        auto rms = [](const juce::AudioBuffer<float>& x) { double sum = 0; for (int i = 0; i < x.getNumSamples(); ++i) sum += x.getSample(0, i) * x.getSample(0, i); return std::sqrt(sum / x.getNumSamples()); };
+        auto same = [](const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y) { for (int i = 0; i < std::min(x.getNumSamples(), y.getNumSamples()); ++i) if (x.getSample(0, i) != y.getSample(0, i)) return false; return true; };
+        std::printf("default %.4f rms | program 41 %.4f | program 150 %.4f | state with program 41 restored %.4f\n", rms(a), rms(b), rms(c), rms(d));
+        std::printf("program 41 differs from default: %s; program 150 differs from 41: %s; restored state is bit-identical to choosing 41: %s\n", same(a, b) ? "NO" : "yes", same(b, c) ? "NO" : "yes", same(b, d) ? "yes" : "NO");
+        { const auto b2 = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });
+          int first = -1; double worst = 0; for (int i = 0; i < std::min(b.getNumSamples(), b2.getNumSamples()); ++i) { const double e = std::abs(b.getSample(0, i) - b2.getSample(0, i)); if (e > 0 && first < 0) first = i; worst = std::max(worst, e); }
+          std::printf("choosing 41 twice in two fresh instances: first differing sample %d, largest difference %.6g\n", first, worst); }
+        { int first = -1; double worst = 0; for (int i = 0; i < std::min(b.getNumSamples(), d.getNumSamples()); ++i) { const double e = std::abs(b.getSample(0, i) - d.getSample(0, i)); if (e > 0 && first < 0) first = i; worst = std::max(worst, e); }
+          std::printf("choosing 41 vs restored state: first differing sample %d, largest difference %.6g\n", first, worst); }
+        return 0;
+    }
+    if (argc >= 3 && std::getenv("PT_BOUNCE")) {  // bounce test: fresh instance, offline from the first block, several host block sizes
+        juce::ScopedJuceInitialiser_GUI juce;
+        juce::AudioPluginFormatManager formats;
+        juce::addDefaultFormatsToManager(formats);
+        const bool declare = std::string(std::getenv("PT_BOUNCE")) != "undeclared";  // "undeclared": the host does not say it is offline
+        std::vector<juce::AudioBuffer<float>> runs;
+        for (int block : {512, 128, 333, 512}) {
+            const auto t0 = Clock::now();
+            runs.push_back(bounce(formats, argv[1], block, 5000, 3.0, declare));
+            const auto& r = runs.back();
+            int first = -1;
+            for (int i = 0; i < r.getNumSamples() && first < 0; ++i) if (std::abs(r.getSample(0, i)) > 1e-4f) first = i;
+            std::printf("block %4d: %d samples in %.1f s, first sound at sample %d (note on was at 5000, plus the plugin's latency)\n", block, r.getNumSamples(),
+                        std::chrono::duration<double>(Clock::now() - t0).count(), first);
+        }
+        for (std::size_t i = 1; i < runs.size(); ++i) {
+            const int n = std::min(runs[0].getNumSamples(), runs[i].getNumSamples());
+            int differing = 0;
+            for (int ch = 0; ch < 2; ++ch) for (int k = 0; k < n; ++k) if (runs[0].getSample(ch, k) != runs[i].getSample(ch, k)) ++differing;
+            std::printf("run %zu against run 0: %s (%d differing samples of %d)\n", i, differing ? "DIFFERENT" : "bit-identical", differing, 2 * n);
+        }
+        return 0;
+    }
     if (argc < 3) { std::fprintf(stderr, "usage: %s <plugin.vst3> <out-prefix>\n", argv[0]); return 2; }
     juce::ScopedJuceInitialiser_GUI juce;
     juce::AudioPluginFormatManager formats;

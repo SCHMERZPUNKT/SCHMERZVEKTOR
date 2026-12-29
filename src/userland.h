@@ -32,10 +32,11 @@ struct Options {
     // VFP code in the same mode saves the JIT from switching the host's FP mode between the two, which was 1.8x slower
     // overall. The difference from a stock FPSCR of 0 is limited to denormal inputs and NaN payloads. 0 = IEEE mode.
     u32 fpscr = 0x03000000;
+    bool highPriority = false;           // run the guest's threads in macOS's highest interactive class (QoS); no measurable benefit was found
     unsigned codeCacheMiB = 16;          // translated-code cache of each guest thread; Dynarmic flushes and retranslates when it is full
     bool jackStub = true;                // replace the guest's audio-server client library with ours
     bool sdlStub = true;                 // likewise graphics, image and font libraries (false: the guest's own, which needs a video driver)
-    int presentHz = 60;                  // with sdlStub: the screen is presented at most this often (0 = unpaced)
+    int presentHz = 30;                  // with sdlStub: the screen is presented at most this often (0 = unpaced)
 };
 
 class Process;
@@ -62,6 +63,7 @@ public:
     int tid;
     u32 clearChildTid = 0;
     std::atomic<bool> done{false};
+    std::atomic<unsigned> machThread{0};  // host thread, for reading its CPU time
     std::atomic<bool> exited{false};    // the host thread has left run()
     std::atomic<bool> blocked{false};   // inside a blocking host call (futex wait, sleep); the profiler skips these
     std::atomic<u64> insns{0};          // guest instructions executed (as counted by the JIT), for performance work
@@ -114,6 +116,7 @@ public:
     // Profiling aid: where each guest thread currently is (the PC as of its last block boundary), as 'module+offset'.
     std::vector<std::pair<int, std::string>> guestWhere();
     std::string regionsDump() { std::lock_guard lk(mapsMu_); std::string o; char b[96]; for (auto& g : regions_) { std::snprintf(b, sizeof b, "%08x-%08x +%llx ", g.lo, g.hi, static_cast<unsigned long long>(g.off)); o += b + g.path + "\n"; } return o; }
+    std::vector<std::pair<int, double>> guestCpuSeconds();  // per guest thread: host CPU time used so far
     std::vector<std::pair<int, u64>> guestInstructions();  // per thread (tid, count)
     ~Process() { stop(); joinAll(3000); }
     void stop();                         // ends the guest from outside (wakes everything it can be blocked in)
@@ -195,6 +198,9 @@ public:
     void touchMove(int slot, int x, int y);
     void touchUp(int slot);
     std::map<std::string, u64> gfxCalls() { return gfx_.calls; }
+    std::map<std::string, u64> gfxNanoseconds() { return gfx_.ns; }
+    void setScreenVisible(bool v) { gfx_.visible = v; }  // false: window drawing is skipped and presenting slows down
+    u64 gfxFrames() { std::lock_guard lk(gfx_.mu); return gfx_.frameNo; }
 
 private:
     struct Jack {

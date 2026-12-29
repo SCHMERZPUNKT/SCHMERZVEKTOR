@@ -1,5 +1,8 @@
 #include "engine.h"
 
+#include <mach/mach.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <sys/stat.h>
 
 #include <algorithm>
@@ -27,6 +30,24 @@ std::string Engine::findProgram(const std::string& rootfs) {
     return best;
 }
 
+std::vector<std::string> Engine::findPresetNames(const std::string& rootfs) {
+    namespace fs = std::filesystem;
+    std::vector<std::string> names;
+    const std::string program = findProgram(rootfs);
+    if (program.empty()) return names;
+    const fs::path dir = fs::path(rootfs) / program.substr(1);  // <rootfs>/root/<app>/bin/<program>
+    for (int n = 1; n <= 512; ++n) {
+        std::ifstream f(dir.parent_path() / "presets" / std::to_string(n));
+        if (!f) break;
+        std::string line, name = "Preset " + std::to_string(n);
+        while (std::getline(f, line)) if (line.rfind("name=", 0) == 0) { name = line.substr(5); break; }
+        while (!name.empty() && (name.front() == ' ' || name.front() == '\t')) name.erase(name.begin());
+        while (!name.empty() && (name.back() == ' ' || name.back() == '\r' || name.back() == '\t')) name.pop_back();
+        names.push_back(name);
+    }
+    return names;
+}
+
 void Engine::start(Config c) {
     stop();
     cfg_ = std::move(c);
@@ -34,7 +55,7 @@ void Engine::start(Config c) {
     target_ = cfg_.targetFill;
     for (auto& r : ring_) r.assign(kRing, 0.f);
     written_ = read_ = produced_ = 0;
-    underruns_ = slow_ = slowestUs_ = 0;
+    underruns_ = slow_ = slowestUs_ = totalUs_ = blocks_ = 0;
     midi_.clear();
     for (auto& x : led_) x = -1;
     { std::lock_guard lk(statusMu_); failure_.clear(); }
@@ -59,11 +80,13 @@ void Engine::start(Config c) {
     o.cwd = program.substr(0, std::max<std::size_t>(program.rfind('/'), 1));
     o.envp = {"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=/root"};
     o.trace = cfg_.trace;
+    o.highPriority = cfg_.highPriority;
     Process* p;
     {
         std::lock_guard lk(procMu_);
         proc_ = std::make_unique<Process>(std::move(o));
         p = proc_.get();
+        p->setScreenVisible(screenVisible_);
     }
     guestThread_ = std::thread([this, p] {
         const int rc = p->run();
@@ -104,6 +127,8 @@ std::string Engine::status() const {
 }
 
 void Engine::produce() {
+    producerThread_ = mach_thread_self();
+    if (cfg_.highPriority) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     using clk = std::chrono::steady_clock;
     while (!stopping_ && !(proc_ && proc_->jackActive())) {
         if (state_ == State::Failed) return;
@@ -137,8 +162,10 @@ void Engine::produce() {
     state_ = State::Running;
     std::vector<Pending> due;
     while (!stopping_) {
-        // keep `target_` frames (and at least a block) rendered ahead of the reader
-        if (available() + kBlock > std::max<std::size_t>(target_, kBlock) || available() + kBlock > kRing) {
+        // keep `target_` frames rendered ahead of the reader (none in direct mode), and whatever a waiting read is after
+        const std::size_t ahead = target_.load();
+        const bool wanted = (ahead > 0 && available() + kBlock <= std::max<std::size_t>(ahead, kBlock)) || available() < demand_.load();
+        if (!wanted || available() + kBlock > kRing) {
             std::unique_lock lk(waitMu_);
             waitCv_.wait_for(lk, std::chrono::microseconds(300));
             continue;
@@ -161,6 +188,7 @@ void Engine::produce() {
             return;
         }
         const auto us = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(clk::now() - t0).count());
+        totalUs_ += us; ++blocks_;
         if (us > 1000000ull * kBlock / kSampleRate) ++slow_;
         if (us > 10000) { std::lock_guard lk(statusMu_); if (stalls_.size() < 200) stalls_.push_back({std::chrono::duration<double, std::milli>(t0 - startedAt_).count(), us / 1000.0}); }
         for (auto prev = slowestUs_.load(); us > prev && !slowestUs_.compare_exchange_weak(prev, us);) {}
@@ -195,6 +223,9 @@ std::size_t Engine::readAudio(float* left, float* right, std::size_t frames) {
 }
 
 std::size_t Engine::readAudioWaiting(float* left, float* right, std::size_t frames, int timeoutMs) {
+    struct Demand { std::atomic<std::size_t>& d; ~Demand() { d = 0; } } demand{demand_};
+    demand_ = frames;
+    waitCv_.notify_all();
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
     std::size_t done = 0;
     while (done < frames) {
@@ -218,15 +249,20 @@ std::size_t Engine::readAudioWaiting(float* left, float* right, std::size_t fram
     return done;
 }
 
+std::uint64_t Engine::eventFrame(double framesAhead) const {
+    const double f = static_cast<double>(read_.load()) + static_cast<double>(target_.load()) + framesAhead;
+    return f <= 0 ? 0 : static_cast<std::uint64_t>(f);
+}
+
 void Engine::sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead) {
     std::lock_guard lk(midiMu_);
-    midi_.push_back({produced_.load() + static_cast<std::uint64_t>(std::max(0.0, framesAhead)), std::vector<std::uint8_t>(data, data + size)});
+    midi_.push_back({eventFrame(framesAhead), std::vector<std::uint8_t>(data, data + size)});
 }
 
 void Engine::panelEncoder(int encoder, int delta) {
     if (encoder < 1 || encoder > 31) return;
     // A real encoder sends small steps; one big move (about 85 units) behaved erratically on a volume knob, so it is split.
-    const std::uint64_t now = produced_.load();
+    const std::uint64_t now = eventFrame(0);
     std::lock_guard lk(midiMu_);
     for (std::uint64_t i = 0; delta != 0; i += 2) {
         const int step = std::clamp(delta, -16, 16);
@@ -240,7 +276,7 @@ void Engine::panelEncoder(int encoder, int delta) {
 void Engine::panelSwitch(int controller, int value) {
     if (controller < 64 || controller > 74) return;
     std::lock_guard lk(midiMu_);
-    midi_.push_back({produced_.load(), {0xB0, static_cast<std::uint8_t>(controller), static_cast<std::uint8_t>(value & 127)}, true});
+    midi_.push_back({eventFrame(0), {0xB0, static_cast<std::uint8_t>(controller), static_cast<std::uint8_t>(value & 127)}, true});
 }
 
 bool Engine::readParam(int cc, float& value) {
@@ -257,4 +293,32 @@ bool Engine::frame(std::vector<std::uint32_t>& argb, int& w, int& h, std::uint64
 void Engine::touchDown(int slot, int id, int x, int y) { std::lock_guard lk(procMu_); if (proc_) proc_->touchDown(slot, id, x, y); }
 void Engine::touchMove(int slot, int x, int y) { std::lock_guard lk(procMu_); if (proc_) proc_->touchMove(slot, x, y); }
 void Engine::touchUp(int slot) { std::lock_guard lk(procMu_); if (proc_) proc_->touchUp(slot); }
+
+double Engine::cpuSeconds() {
+    double total = 0;
+    auto add = [&](unsigned port) {
+        thread_basic_info_data_t i{};
+        mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+        if (port && thread_info(port, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&i), &n) == KERN_SUCCESS)
+            total += i.user_time.seconds + i.user_time.microseconds / 1e6 + i.system_time.seconds + i.system_time.microseconds / 1e6;
+    };
+    add(producerThread_);
+    for (auto& [tid, c] : guestCpuSeconds()) total += c;
+    return total;
+}
+
+Engine::Load Engine::takeLoad() {
+    const auto now = std::chrono::steady_clock::now();
+    const std::uint64_t blocks = blocks_.load(), us = totalUs_.load();
+    const double cpu = cpuSeconds();
+    Load l;
+    if (loadAt_.time_since_epoch().count() != 0 && blocks >= loadBlocks_) {
+        const double wall = std::chrono::duration<double>(now - loadAt_).count();
+        const double audio = double(blocks - loadBlocks_) * kBlock / kSampleRate;
+        if (wall > 0) l.cores = std::max(0.0, cpu - loadCpu_) / wall;
+        if (audio > 0) l.render = double(us - loadUs_) / 1e6 / audio;
+    }
+    loadAt_ = now; loadBlocks_ = blocks; loadUs_ = us; loadCpu_ = cpu;
+    return l;
+}
 }  // namespace sv

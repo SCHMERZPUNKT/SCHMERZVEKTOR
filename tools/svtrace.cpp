@@ -105,7 +105,7 @@ int main(int argc, char** argv) {
     // SV_TOUCH="2:400,240:0.2;5:100,50:1": at 2 s press at (400,240) for 0.2 s; then at 5 s press (100,50) for 1 s.
     std::thread script;
     std::atomic<bool> scriptStop{false};
-    if (std::getenv("SV_SHOT") || std::getenv("SV_TOUCH") || std::getenv("SV_DRAG") || std::getenv("SV_CC") || std::getenv("SV_TOUCH2") || std::getenv("SV_ENC") || std::getenv("SV_BTN")) script = std::thread([&] {
+    if (std::getenv("SV_SHOT") || std::getenv("SV_TOUCH") || std::getenv("SV_DRAG") || std::getenv("SV_CC") || std::getenv("SV_TOUCH2") || std::getenv("SV_ENC") || std::getenv("SV_BTN") || std::getenv("SV_PC")) script = std::thread([&] {
         using clk = std::chrono::steady_clock;
         struct Ev { double at; int kind; int x, y; };  // kind 0 shot, 1 down, 2 up, 3 move, 4 controller (x = number, y = value)
         std::vector<Ev> evs;
@@ -129,6 +129,11 @@ int main(int argc, char** argv) {
         if (const char* bc = std::getenv("SV_BTN")) for (const char* c = bc; *c;) {
             double at = 0; int n = 0, v = 0;
             if (std::sscanf(c, "%lf:%d:%d", &at, &n, &v) == 3) evs.push_back({at, 8, n, v});
+            while (*c && *c != ';') ++c; if (*c) ++c;
+        }
+        if (const char* pc = std::getenv("SV_PC")) for (const char* c = pc; *c;) {  // SV_PC="4:5": at 4 s program change 5 on the external MIDI input
+            double at = 0; int n = 0;
+            if (std::sscanf(c, "%lf:%d", &at, &n) == 2) evs.push_back({at, 9, n, 0});
             while (*c && *c != ';') ++c; if (*c) ++c;
         }
         if (const char* cc = std::getenv("SV_CC")) for (const char* c = cc; *c;) {  // SV_CC="4:49:127;5:13:64": at 4 s controller 49 = 127 on the external MIDI input
@@ -167,6 +172,12 @@ int main(int argc, char** argv) {
                     const uint8_t lsb[3] = {0xB0, static_cast<uint8_t>(e.x + 32), static_cast<uint8_t>(v & 127)}, msb[3] = {0xB0, static_cast<uint8_t>(e.x), static_cast<uint8_t>(v >> 7)};
                     p.jackMidiIn(pan, 0, lsb, 3); p.jackMidiIn(pan, 1, msb, 3);
                 } else if (pan != SIZE_MAX) { const uint8_t m[3] = {0xB0, static_cast<uint8_t>(e.x), static_cast<uint8_t>(e.y)}; p.jackMidiIn(pan, 0, m, 3); }
+            }
+            else if (e.kind == 9) {
+                size_t ext = SIZE_MAX;
+                for (size_t i = 0; i < p.jackPorts().size(); ++i) if (p.jackPorts()[i].name.find("external_midi_in") != std::string::npos) ext = i;
+                const uint8_t m[2] = {0xC0, static_cast<uint8_t>(e.x)};
+                if (ext != SIZE_MAX) p.jackMidiIn(ext, 0, m, 2);
             }
             else if (e.kind == 4) {
                 size_t ext = SIZE_MAX;

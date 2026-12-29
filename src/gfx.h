@@ -1,5 +1,6 @@
 // State of the host-side replacement for the guest's 2D graphics, image and font libraries (see sdl_hle.cpp).
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <map>
@@ -38,8 +39,11 @@ struct Gfx {
     std::string hintScale;
     std::uint32_t errG = 0, fmtG = 0, nameG = 0;
     std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now(), lastPresent{};
-    int presentHz = 60;                             // RenderPresent paces itself to this; 0 = unpaced
+    int presentHz = 30;                             // RenderPresent paces itself to this; 0 = unpaced
+    int hiddenHz = 10;                              // ... and to this while nobody is looking (visible == false), when drawing to the window is skipped too
+    std::atomic<bool> visible{true};
     std::map<std::string, std::uint64_t> calls;     // per function, for performance and coverage notes
+    std::map<std::string, std::uint64_t> ns;        // time spent in each, summed
     // the latest presented frame, for whoever shows it
     std::mutex mu;
     std::vector<std::uint32_t> front;

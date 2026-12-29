@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <mutex>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -37,11 +38,15 @@ public:
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return {}; }
+    // The instrument's factory presets, as host programs: preset n is program n % 50 in bank n / 50 (bank select, controller 0, then a
+    // program change on its external input). Only what the plugin selected is known: a preset loaded on the instrument's own screen
+    // is not reported by it. See docs/findings-presets.md.
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return currentProgram_.load(); }
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
+    juce::StringArray presetNames() const;
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
 
@@ -51,9 +56,12 @@ public:
     juce::File rootfs() const;                       // the unpacked instrument filesystem (a global setting)
     void setRootfs(const juce::File& folder);
     juce::String statusText() const;
-    static constexpr std::array<int, 4> kLatencyFrames = {1024, 2048, 4096, 8192};  // at 48 kHz
+    // Frames rendered ahead of the host, at 48 kHz; the first is direct mode (see Engine::setTargetFill): no latency, and the render
+    // time is spent inside the host's audio callback, so the host's CPU meter shows it.
+    static constexpr std::array<int, 5> kLatencyFrames = {0, 1024, 2048, 4096, 8192};
     int latencyChoice() const;
     void setLatencyChoice(int choice);
+    void applyLatency();
     static constexpr int kOfflineWaitMs = 10000;     // the longest an offline render waits for one block
 
 private:
@@ -70,6 +78,11 @@ private:
     std::array<std::atomic<bool>, kCcControls.size()> ccDirty_{};
     std::atomic<bool> resendAll_{true};              // after the instrument (re)starts, send the controls that are not at their initial value
     std::atomic<bool> restoringState_{false};
+    mutable std::mutex presetMutex_;
+    juce::StringArray presetNames_;
+    std::atomic<int> currentProgram_{0}, pendingProgram_{-1};
+    double holdFrames_ = 0;                          // host frames to wait after a preset is sent before the knob values are re-sent
+    void loadPresetNames();
     juce::File runroot_;                             // this instance's writable /tmp for the instrument
 
     juce::SpinLock engineLock_;                      // the audio thread only try-locks it; held while the engine is (re)started
@@ -77,6 +90,16 @@ private:
     sv::Engine engine_;
     bool started_ = false;
     std::atomic<bool> offline_{false};
+    // A host that bounces or freezes without saying it is offline still calls processBlock much faster than real time; that is
+    // noticed from the time between calls, and treated as an offline render (audio is waited for instead of taken as it is).
+    std::chrono::steady_clock::time_point lastCall_{};
+    double gapAverage_ = 1e9;
+    int calls_ = 0;
+    bool looksOffline_ = false;
+    mutable std::chrono::steady_clock::time_point loadAt_{};
+    mutable sv::Engine::Load load_;
+    double skipped_ = 0;                             // frames the host went through as silence while the instrument was starting
+    std::vector<float> discardLeft_, discardRight_;
 
     double ratio_ = 1.0;                             // engine frames per host frame
     std::array<juce::LagrangeInterpolator, 2> resamplers_;

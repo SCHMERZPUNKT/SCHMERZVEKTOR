@@ -31,8 +31,9 @@ with its 800x480 touchscreen in the middle (the mouse is a finger) and a piano u
 filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen once with the editor's `folder` button (default
 `~/.local/share/SCHMERZVECTOR/rootfs`, or `$SCHMERZVECTOR_ROOTFS`). Nothing of the manufacturer's is inside the plugin.
 
-- Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host.
+- Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host. A "direct" choice renders nothing ahead: zero latency and the host's CPU meter then shows the load, but no safety buffer. The status line shows the instrument's own load. Bounce, freeze and export are repeatable and independent of the host's block size ([docs/findings-load-and-bounce.md](docs/findings-load-and-bounce.md)).
 - Start-up takes about 2 s (the instrument boots, then plays a chord to itself to warm up).
+- Presets: the instrument's 150 presets are the host's program list and a PRESET menu in the top bar ([docs/findings-presets.md](docs/findings-presets.md)); the chosen one is saved with the project. A preset loaded on the instrument's own screen is not known to the plugin.
 - State: the files the instrument keeps under its `/tmp` (its settings and the presets saved in it) are saved with the project.
   Unsaved changes to the current sound are only in its memory and are **not** saved: store them as a preset on the instrument.
 - What you can do from the plugin: play it (MIDI, the piano); use its front panel, laid out like the hardware (25 encoders, 7
@@ -63,4 +64,4 @@ runs the guest's own graphics libraries instead of ours.
 `svtrace` prints one line per syscall to stderr (`SV_QUIET=1` silences it). Guest stdout goes to stdout. The guest's
 writable `/tmp` and `/run` live in `~/.local/share/SCHMERZVECTOR/run`.
 
-The version is set once, in `project(... VERSION ...)` in `CMakeLists.txt`. See [CHANGELOG.md](CHANGELOG.md).
+The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`; the bundle, the top bar (`vX.Y.Z`; hover it for the exact build, `git describe`) and the changelog follow it. To release: bump it, move the changelog's Unreleased entries under it, commit, tag `vX.Y.Z`. See [CHANGELOG.md](CHANGELOG.md).

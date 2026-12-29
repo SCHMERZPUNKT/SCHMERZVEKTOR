@@ -25,7 +25,7 @@ constexpr u32 kFormatARGB8888 = 0x16362004;
 constexpr u32 kBlendNone = 0, kBlendBlend = 1, kBlendAdd = 2, kBlendMod = 4, kBlendMul = 8;
 
 inline u32 pack(u32 a, u32 r, u32 g, u32 b) { return a << 24 | r << 16 | g << 8 | b; }
-inline u32 div255(u32 v) { return (v + 127) / 255; }
+inline u32 div255(u32 v) { return (v + 127) / 255; }  // constant divisor: a multiply once compiled
 
 // One source pixel (non-premultiplied) onto one destination pixel.
 u32 blendPixel(u32 d, u32 sr, u32 sg, u32 sb, u32 sa, u32 mode) {
@@ -67,30 +67,59 @@ void line(Target& t, int x0, int y0, int x1, int y1, u32 r, u32 g, u32 b, u32 a,
     }
 }
 
+// Nearest-neighbour (or 1:1) copy of a texture rectangle with the blend mode fixed at compile time, so the per-pixel loop has no
+// branches on it; the common cases (no colour modulation, fully transparent or opaque source pixels) are cheap.
+template <u32 Mode>
+void copyNearest(Target& t, const GfxTexture& s, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh, int x0, int y0, int x1, int y1) {
+    const bool plain = s.cr == 255 && s.cg == 255 && s.cb == 255 && s.ca == 255;
+    const bool unit = sw == dw;
+    std::vector<int> xs;
+    if (!unit) { xs.resize(static_cast<size_t>(x1 - x0)); for (int i = x0; i < x1; ++i) xs[static_cast<size_t>(i - x0)] = std::min(sx + static_cast<int>((static_cast<long long>(i - dx) * sw) / dw), sx + sw - 1); }
+    for (int j = y0; j < y1; ++j) {
+        const int sj = sh == dh ? sy + (j - dy) : std::min(sy + static_cast<int>((static_cast<long long>(j - dy) * sh) / dh), sy + sh - 1);
+        const u32* src = s.px.data() + static_cast<size_t>(sj) * s.w;
+        u32* dst = t.px->data() + static_cast<size_t>(j) * t.w;
+        if (Mode == kBlendNone && plain && unit) { std::memcpy(dst + x0, src + sx + (x0 - dx), static_cast<size_t>(x1 - x0) * 4); continue; }
+        for (int i = x0; i < x1; ++i) {
+            u32 c = src[unit ? sx + (i - dx) : xs[static_cast<size_t>(i - x0)]];
+            if (Mode == kBlendBlend && plain) {
+                const u32 a = c >> 24;
+                if (a == 0) continue;
+                if (a == 255) { dst[i] = c; continue; }
+            }
+            u32 r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255, a = c >> 24;
+            if (!plain) { r = div255(r * s.cr); g = div255(g * s.cg); b = div255(b * s.cb); a = div255(a * s.ca); }
+            dst[i] = blendPixel(dst[i], r, g, b, a, Mode);
+        }
+    }
+}
+
 void copyTexture(Target& t, const GfxTexture& s, int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh) {
     if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
-    const u32 mode = s.blend;
-    for (int j = std::max(0, dy); j < std::min(t.h, dy + dh); ++j) {
-        for (int i = std::max(0, dx); i < std::min(t.w, dx + dw); ++i) {
-            u32 c;
-            if (s.linear && (sw != dw || sh != dh)) {
-                const float fx = (i - dx + 0.5f) * sw / dw - 0.5f, fy = (j - dy + 0.5f) * sh / dh - 0.5f;
-                const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
-                const float ax = fx - x0, ay = fy - y0;
-                auto at = [&](int x, int y) { x = std::clamp(x, sx, sx + sw - 1); y = std::clamp(y, sy, sy + sh - 1); return s.px[static_cast<size_t>(y) * s.w + x]; };
-                const u32 p[4] = {at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1)};
-                const float w4[4] = {(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
-                float ch[4] = {0, 0, 0, 0};
-                for (int k = 0; k < 4; ++k) for (int q = 0; q < 4; ++q) ch[q] += w4[k] * ((p[k] >> (24 - 8 * q)) & 255);
-                c = pack(static_cast<u32>(ch[0] + .5f), static_cast<u32>(ch[1] + .5f), static_cast<u32>(ch[2] + .5f), static_cast<u32>(ch[3] + .5f));
-            } else {
-                const int x = std::min(sx + (i - dx) * sw / dw, sx + sw - 1), y = std::min(sy + (j - dy) * sh / dh, sy + sh - 1);
-                c = s.px[static_cast<size_t>(y) * s.w + x];
-            }
-            const u32 r = div255(((c >> 16) & 255) * s.cr), g = div255(((c >> 8) & 255) * s.cg), b = div255((c & 255) * s.cb), a = div255((c >> 24) * s.ca);
+    const int x0 = std::max(0, dx), y0 = std::max(0, dy), x1 = std::min(t.w, dx + dw), y1 = std::min(t.h, dy + dh);
+    if (x0 >= x1 || y0 >= y1) return;
+    if (s.linear && (sw != dw || sh != dh)) {  // smooth scaling: rare, kept simple
+        for (int j = y0; j < y1; ++j) for (int i = x0; i < x1; ++i) {
+            const float fx = (i - dx + 0.5f) * sw / dw - 0.5f, fy = (j - dy + 0.5f) * sh / dh - 0.5f;
+            const int px0 = static_cast<int>(std::floor(fx)), py0 = static_cast<int>(std::floor(fy));
+            const float ax = fx - px0, ay = fy - py0;
+            auto at = [&](int x, int y) { x = std::clamp(x, sx, sx + sw - 1); y = std::clamp(y, sy, sy + sh - 1); return s.px[static_cast<size_t>(y) * s.w + x]; };
+            const u32 p[4] = {at(px0, py0), at(px0 + 1, py0), at(px0, py0 + 1), at(px0 + 1, py0 + 1)};
+            const float w4[4] = {(1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay};
+            float ch[4] = {0, 0, 0, 0};
+            for (int k = 0; k < 4; ++k) for (int q = 0; q < 4; ++q) ch[q] += w4[k] * ((p[k] >> (24 - 8 * q)) & 255);
+            const u32 c = pack(static_cast<u32>(ch[0] + .5f), static_cast<u32>(ch[1] + .5f), static_cast<u32>(ch[2] + .5f), static_cast<u32>(ch[3] + .5f));
             u32& d = (*t.px)[static_cast<size_t>(j) * t.w + i];
-            d = blendPixel(d, r, g, b, a, mode);
+            d = blendPixel(d, div255(((c >> 16) & 255) * s.cr), div255(((c >> 8) & 255) * s.cg), div255((c & 255) * s.cb), div255((c >> 24) * s.ca), s.blend);
         }
+        return;
+    }
+    switch (s.blend) {
+    case kBlendBlend: copyNearest<kBlendBlend>(t, s, sx, sy, sw, sh, dx, dy, dw, dh, x0, y0, x1, y1); break;
+    case kBlendAdd: copyNearest<kBlendAdd>(t, s, sx, sy, sw, sh, dx, dy, dw, dh, x0, y0, x1, y1); break;
+    case kBlendMod: copyNearest<kBlendMod>(t, s, sx, sy, sw, sh, dx, dy, dw, dh, x0, y0, x1, y1); break;
+    case kBlendMul: copyNearest<kBlendMul>(t, s, sx, sy, sw, sh, dx, dy, dw, dh, x0, y0, x1, y1); break;
+    default: copyNearest<kBlendNone>(t, s, sx, sy, sw, sh, dx, dy, dw, dh, x0, y0, x1, y1); break;
     }
 }
 
@@ -120,7 +149,13 @@ long Process::sdlCall(GuestThread& t, u32 n) {
         "SDL_RenderDrawPointF", "SDL_RenderDrawRect", "SDL_RenderFillRect", "SDL_RenderPresent", "SDL_SetHint", "SDL_SetRenderDrawBlendMode",
         "SDL_SetRenderDrawColor", "SDL_SetRenderTarget", "SDL_SetTextureAlphaMod", "SDL_SetTextureBlendMode", "SDL_SetTextureColorMod", "SDL_ShowCursor",
         "SDL_WarpMouseGlobal", "IMG_LoadTexture", "IMG_Quit", "TTF_Init", "TTF_OpenFont", "TTF_RenderText_Blended"};
+    struct Timer {
+        std::uint64_t& slot; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~Timer() { slot += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count()); }
+    };
+    static std::uint64_t unnamed = 0;
     if (n - 100 < sizeof names / sizeof *names) ++g.calls[names[n - 100]];
+    Timer timer{n - 100 < sizeof names / sizeof *names ? g.ns[names[n - 100]] : unnamed};
 
     auto newSurface = [&](int w, int h, const std::vector<u32>& px) -> u32 {  // an SDL_Surface in guest memory, ARGB8888
         const u32 s = gAlloc(64), bytes = std::max(16, w * h * 4), pixG = gAlloc(bytes);
@@ -133,6 +168,8 @@ long Process::sdlCall(GuestThread& t, u32 n) {
     };
     auto newTexture = [&](GfxTexture&& tx) { const u32 h = g.nextHandle; g.nextHandle += 16; tx.linear = g.hintScale == "1" || g.hintScale == "linear" || g.hintScale == "best"; g.tex[h] = std::move(tx); return h; };
 
+    const bool skip = g.target == 0 && !g.visible && (n == 115 || n == 116 || (n >= 117 && n <= 122));  // nobody is looking at the window
+    if (skip) return 0;
     switch (n) {
     case 100: return 0;                                                   // SDL_ClearError
     case 101: return 0x2000;                                              // SDL_CreateRenderer
@@ -222,8 +259,9 @@ long Process::sdlCall(GuestThread& t, u32 n) {
     case 123: {                                                           // SDL_RenderPresent
         if (g.target == 0) {
             { std::lock_guard lk(g.mu); g.front = g.back; ++g.frameNo; }
-            if (g.presentHz > 0) {
-                const auto period = std::chrono::microseconds(1000000 / g.presentHz);
+            const int hz = g.visible ? g.presentHz : g.hiddenHz;
+            if (hz > 0) {
+                const auto period = std::chrono::microseconds(1000000 / hz);
                 const auto now = std::chrono::steady_clock::now();
                 if (g.lastPresent + period > now) std::this_thread::sleep_for(g.lastPresent + period - now);
                 g.lastPresent = std::chrono::steady_clock::now();

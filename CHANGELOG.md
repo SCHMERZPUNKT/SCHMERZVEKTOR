@@ -1,8 +1,16 @@
 # Changelog
 
-The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`.
+The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`; the plugin bundle, the label in the top bar and this file follow it.
+Each build also records `git describe` (tag, commits since it, hash, `-dirty` if there were uncommitted changes), shown as the tooltip on the
+version label. To release: bump the version, move the Unreleased entries under it here, commit, and tag it `vX.Y.Z`.
 
 ## Unreleased
+
+(nothing yet)
+
+## 0.1.0
+
+The first working plugin, tested headlessly and not in a DAW (see the README for what was and was not checked).
 
 - `svtrace`: headless user-mode runner. Loads an ARM Linux program and its dynamic loader from an unpacked root
   filesystem, runs them on Dynarmic (ARMv8 mode), and logs every syscall. Implemented: brk/mmap/mprotect, files and
@@ -37,3 +45,11 @@ The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`.
 - Front panel: encoders 1-25, switches 64-70, buttons 71-74 and the LEDs, over the instrument's panel MIDI ports (`Engine::panel*`);
   knob values read back from the instrument's memory (firmware 2.9.1 addresses). The plugin editor is now a panel laid out like the
   hardware, scaled to the window, with the touchscreen in the middle. `docs/findings-front-panel.md`.
+- Load and offline: screen drawing optimised and paced to 30 fps (10 with no editor open; 1.0 -> 0.16 cores); load readout in the status
+  line; a "direct" latency choice that renders on demand inside the host's callback so the host's CPU meter shows the load; offline
+  renders (declared, or detected by call rate) wait for the instrument's start-up; MIDI is placed on the instrument's own timeline, so
+  bounces are bit-identical across host block sizes; the latency test override no longer gets saved. `docs/findings-load-and-bounce.md`.
+- Editor: top bar in the style of the other SCHMERZPUNKT plugin (title, status, Latency and Folder pills), above the panel so its buttons work
+  (they were covered by it); the piano uses the full width like that plugin's (75 white keys, height 112/1740 of the width, base octave 4).
+- Presets: the 150 factory presets as host programs and a PRESET menu (bank select + program change); selection saved with the project.
+  `docs/findings-presets.md`.

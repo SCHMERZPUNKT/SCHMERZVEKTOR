@@ -27,11 +27,14 @@ public:
         std::string program;                     // guest path of the instrument program; empty: found in the filesystem (findProgram)
         std::size_t targetFill = 1024;           // frames rendered ahead of the reader
         bool trace = false;
+        bool highPriority = false;               // QoS class of the guest's threads and the render thread (no measurable benefit found)
     };
     enum class State { Stopped, Starting, Running, Failed };
 
     // The instrument program is the largest 32-bit ARM executable under <rootfs>/root/*/bin; returns its guest path, or empty.
     static std::string findProgram(const std::string& rootfs);
+    // The names of the instrument's factory presets, in order (preset n is program n % 50 of bank n / 50), read from its files; empty if none.
+    static std::vector<std::string> findPresetNames(const std::string& rootfs);
 
     Engine() { for (auto& x : led_) x = -1; }
     ~Engine() { stop(); }
@@ -46,11 +49,16 @@ public:
     // readAudioWaiting waits up to timeoutMs for the engine instead (for offline rendering).
     std::size_t readAudio(float* left, float* right, std::size_t frames);
     std::size_t readAudioWaiting(float* left, float* right, std::size_t frames, int timeoutMs);
+    // Frames rendered ahead of the reader. 0 = direct: nothing is rendered ahead, a read waits for the instrument to render exactly
+    // the frames asked for (so the time shows up in whatever called it, for example a host's CPU meter; latency is zero, and a
+    // render that is slower than the host's block is a dropout).
     void setTargetFill(std::size_t frames) { target_ = frames; }
     std::size_t targetFill() const { return target_; }
 
-    // MIDI for the instrument's external input. `framesAhead` places it that many output frames after the next block to be
-    // rendered, which is where the reader will be after `targetFill` frames; use the position inside the host block.
+    // MIDI for the instrument's external input. `framesAhead` is the event's position on the reader's timeline: frames after the
+    // start of the reader's current block (the position inside the host block, less any frames already taken from the ring for
+    // resampling). It is turned into a fixed frame of the instrument's own timeline (reader position + look-ahead + framesAhead),
+    // so the result does not depend on how far the render thread happens to be ahead or on the host's block size.
     void sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead = 0);
 
     // The front panel (encoders, switches, buttons, LEDs) over the instrument's panel input and output, see docs/findings-front-panel.md.
@@ -72,6 +80,18 @@ public:
     std::uint64_t underruns() const { return underruns_.load(); }
     std::uint64_t slowBlocks() const { return slow_.load(); }       // blocks that took longer than their own duration
     double slowestBlockMs() const { return slowestUs_.load() / 1000.0; }
+    std::uint64_t guestInstructions() { std::lock_guard lk(procMu_); std::uint64_t n = 0; if (proc_) for (auto& [tid, c] : proc_->guestInstructions()) n += c; return n; }  // all guest threads, so far
+    std::vector<std::pair<int, double>> guestCpuSeconds() { std::lock_guard lk(procMu_); return proc_ ? proc_->guestCpuSeconds() : std::vector<std::pair<int, double>>{}; }
+    std::uint64_t screenFrames() { std::lock_guard lk(procMu_); return proc_ ? proc_->gfxFrames() : 0; }
+    std::map<std::string, std::uint64_t> gfxTimes() { std::lock_guard lk(procMu_); return proc_ ? proc_->gfxNanoseconds() : std::map<std::string, std::uint64_t>{}; }
+    std::map<std::string, std::uint64_t> gfxCalls() { std::lock_guard lk(procMu_); return proc_ ? proc_->gfxCalls() : std::map<std::string, std::uint64_t>{}; }
+    void setScreenVisible(bool v) { screenVisible_ = v; std::lock_guard lk(procMu_); if (proc_) proc_->setScreenVisible(v); }  // an editor is open (or not)
+    // Rendering load over the time since the last call: block render time as a share of the time the audio lasts (100% = just
+    // keeping up), and CPU cores used by the instrument's threads (guest threads and the render thread).
+    struct Load { double render = 0, cores = 0; };
+    Load takeLoad();
+    void resetStats() { underruns_ = slow_ = slowestUs_ = totalUs_ = blocks_ = 0; }
+    double averageBlockMs() const { const auto n = blocks_.load(); return n ? totalUs_.load() / 1000.0 / n : 0.0; }  // time to render one block of kBlock frames
     // (time since start in ms, block duration in ms) of the blocks that took over 10 ms: JIT compilation and other stalls
     std::vector<std::pair<double, double>> stallLog() { std::lock_guard lk(statusMu_); return stalls_; }
     std::vector<std::pair<double, double>> underrunLog() { std::lock_guard lk(statusMu_); return underrunLog_; }
@@ -93,19 +113,27 @@ private:
     std::chrono::steady_clock::time_point startedAt_;
     std::atomic<bool> stopping_{false};
     std::atomic<std::size_t> target_{1024};
+    std::atomic<std::size_t> demand_{0};             // frames a waiting read is after (direct mode renders on demand)
+    std::atomic<unsigned> producerThread_{0};
+    std::uint64_t loadBlocks_ = 0, loadUs_ = 0;
+    double loadCpu_ = 0;
+    std::chrono::steady_clock::time_point loadAt_{};
+    double cpuSeconds();
+    std::atomic<bool> screenVisible_{true};
 
     static constexpr std::size_t kRing = 1 << 15;   // frames
     std::vector<float> ring_[2];
     std::atomic<std::uint64_t> written_{0}, read_{0};
     std::mutex waitMu_;
     std::condition_variable waitCv_;
-    std::atomic<std::uint64_t> underruns_{0}, slow_{0}, slowestUs_{0};
+    std::atomic<std::uint64_t> underruns_{0}, slow_{0}, slowestUs_{0}, totalUs_{0}, blocks_{0};
 
     struct Pending { std::uint64_t at; std::vector<std::uint8_t> data; bool panel = false; };
     std::array<std::atomic<int>, 128> led_;           // set to -1 in the constructor
     std::array<std::atomic<std::uint32_t>, 128> ledCount_{};
     std::mutex midiMu_;
     std::vector<Pending> midi_;
+    std::uint64_t eventFrame(double framesAhead) const;
     std::atomic<std::uint64_t> produced_{0};         // frames rendered so far: where the next block starts
 };
 }  // namespace sv

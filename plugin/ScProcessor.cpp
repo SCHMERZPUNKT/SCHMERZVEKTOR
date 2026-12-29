@@ -33,6 +33,7 @@ ScProcessor::ScProcessor() : AudioProcessor(BusesProperties().withOutput("Output
         addParameter(ccParameters_[i]);
         ccParameters_[i]->addListener(this);
     }
+    loadPresetNames();
     runroot_ = dataFolder().getChildFile("run").getChildFile(juce::Uuid().toDashedString());
     runroot_.createDirectory();
 }
@@ -61,23 +62,50 @@ void ScProcessor::setRootfs(const juce::File& folder) {
         settings_.getUserSettings()->setValue("rootfs", folder.getFullPathName());
         settings_.saveIfNeeded();
     }
+    loadPresetNames();
     startEngine();
 }
 
 int ScProcessor::latencyChoice() const {
     if (const char* forced = std::getenv("SCHMERZVECTOR_LATENCY")) return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, std::atoi(forced));
     auto& self = const_cast<ScProcessor&>(*this);
-    return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, self.settings_.getUserSettings()->getIntValue("latency", 1));
+    return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, self.settings_.getUserSettings()->getIntValue("latencyMode", 2));
 }
 
-void ScProcessor::setLatencyChoice(int choice) {
+void ScProcessor::setLatencyChoice(int choice) {  // the user's choice in the editor: saved
     {
         const std::lock_guard life(lifeMutex_);
-        settings_.getUserSettings()->setValue("latency", choice);
+        settings_.getUserSettings()->setValue("latencyMode", choice);
         settings_.saveIfNeeded();
-        engine_.setTargetFill(static_cast<std::size_t>(kLatencyFrames[static_cast<std::size_t>(choice)]));
     }
-    setLatencySamples(static_cast<int>(std::lround(kLatencyFrames[static_cast<std::size_t>(choice)] / ratio_)));
+    applyLatency();
+}
+
+void ScProcessor::applyLatency() {  // makes the current choice (saved, or forced by SCHMERZVECTOR_LATENCY for tests) take effect; saves nothing
+    const int frames = kLatencyFrames[static_cast<std::size_t>(latencyChoice())];
+    {
+        const std::lock_guard life(lifeMutex_);
+        engine_.setTargetFill(static_cast<std::size_t>(frames));
+    }
+    setLatencySamples(static_cast<int>(std::lround(frames / ratio_)));
+}
+
+void ScProcessor::loadPresetNames() {
+    juce::StringArray names;
+    for (const auto& n : sv::Engine::findPresetNames(rootfs().getFullPathName().toStdString())) names.add(juce::String::fromUTF8(n.c_str()));
+    const std::lock_guard lk(presetMutex_);
+    presetNames_ = names;
+}
+juce::StringArray ScProcessor::presetNames() const { const std::lock_guard lk(presetMutex_); return presetNames_; }
+int ScProcessor::getNumPrograms() { const std::lock_guard lk(presetMutex_); return std::max(1, presetNames_.size()); }
+const juce::String ScProcessor::getProgramName(int index) {
+    const std::lock_guard lk(presetMutex_);
+    return index >= 0 && index < presetNames_.size() ? presetNames_[index] : juce::String(index == 0 ? "Initial" : "");
+}
+void ScProcessor::setCurrentProgram(int index) {
+    if (index < 0 || index >= getNumPrograms()) return;
+    currentProgram_ = index;
+    pendingProgram_ = index;  // sent from the audio thread, with the next block
 }
 
 void ScProcessor::parameterValueChanged(int index, float) {
@@ -106,6 +134,8 @@ void ScProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     for (auto& fifo : fifo_) fifo.assign(capacity, 0.0f);
     scratchRight_.assign(capacity, 0.0f);
     fifoCount_ = 0;
+    gapAverage_ = 1e9; calls_ = 0; lastCall_ = {}; looksOffline_ = false; skipped_ = 0; holdFrames_ = 0;
+    discardLeft_.assign(4096, 0.0f); discardRight_.assign(4096, 0.0f);
     bool first;
     {
         const std::lock_guard life(lifeMutex_);
@@ -113,34 +143,82 @@ void ScProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
         started_ = true;
     }
     if (first) startEngine();
-    setLatencyChoice(latencyChoice());
+    applyLatency();
 }
 
 void ScProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
     juce::ScopedNoDenormals noDenormals;
     buffer.clear();
-    const juce::SpinLock::ScopedTryLockType lock(engineLock_);
-    if (!lock.isLocked() || engine_.state() != sv::Engine::State::Running) return;
+    const int frames = buffer.getNumSamples();
 
-    if (resendAll_.exchange(false))  // a fresh instrument is at its own initial values
+    // Offline rendering (bounce, export, freeze): the host says so, or it calls much faster than real time.
+    // (the time between the end of the last call and the start of this one: the host's own pace, not our waiting)
+    struct EndStamp { std::chrono::steady_clock::time_point& t; ~EndStamp() { t = std::chrono::steady_clock::now(); } } endStamp{lastCall_};
+    if (calls_ > 0) {
+        const double gap = std::chrono::duration<double>(std::chrono::steady_clock::now() - lastCall_).count();
+        gapAverage_ = calls_ == 1 ? gap : 0.9 * gapAverage_ + 0.1 * gap;
+    }
+    ++calls_;
+    const bool declared = isNonRealtime();
+    const double blockSeconds = frames / getSampleRate();
+    // Calls much faster than the audio plays: an offline render. Once seen it stays (until the host prepares the plugin again): a
+    // heavy bounce can run at nearly real-time pace, and then must still be treated as offline. The price, for a live host that
+    // happened to burst at the start, is that a late block is waited for (at most 200 ms) instead of being silence.
+    if (calls_ >= 3 && gapAverage_ < 0.4 * blockSeconds) looksOffline_ = true;
+    const bool offline = declared || looksOffline_;
+    offline_.store(offline, std::memory_order_relaxed);
+
+    const juce::SpinLock::ScopedTryLockType lock(engineLock_);
+    if (!lock.isLocked()) return;
+    if (engine_.state() != sv::Engine::State::Running) {
+        // Live, the first blocks are silence while the instrument starts. An offline render starts at once and must not lose
+        // its beginning: it waits for the instrument.
+        for (int waited = 0; offline && engine_.state() == sv::Engine::State::Starting && waited < (declared ? 60000 : 10000); waited += 5) juce::Thread::sleep(5);
+        if (engine_.state() != sv::Engine::State::Running) { skipped_ += frames * ratio_; return; }
+    }
+    if (skipped_ > 0) {
+        // A few blocks went by as silence before the instrument was ready (a host that renders offline without saying so, in its
+        // first calls). The instrument's audio starts at its frame 0, so drop as much of it, to keep the host's timeline and the
+        // instrument's the same. A live host that waited seconds is not re-aligned: that would stall.
+        if (skipped_ <= 4096) {
+            for (double left = skipped_; left >= 1.0;) {
+                const auto n = static_cast<std::size_t>(std::min(left, 4096.0));
+                engine_.readAudioWaiting(discardLeft_.data(), discardRight_.data(), n, 10000);
+                left -= static_cast<double>(n);
+            }
+        }
+        skipped_ = 0;
+    }
+
+    keyboardState_.processNextMidiBuffer(midi, 0, frames, true);  // notes played in the editor
+    if (resendAll_.exchange(false)) {  // a fresh instrument is at its own initial values and preset
         for (std::size_t i = 0; i < ccParameters_.size(); ++i)
             if (ccParameters_[i]->get() != kCcControls[i].initial) ccDirty_[i] = true;
-    for (std::size_t i = 0; i < ccParameters_.size(); ++i)
+        if (currentProgram_.load() > 0) pendingProgram_ = currentProgram_.load();
+    }
+    if (const int program = pendingProgram_.exchange(-1); program >= 0) {
+        const std::uint8_t bank[3] = {0xB0, 0, static_cast<std::uint8_t>(program / 50)}, change[2] = {0xC0, static_cast<std::uint8_t>(program % 50)};
+        engine_.sendMidi(bank, 3, -fifoCount_);
+        engine_.sendMidi(change, 2, -fifoCount_);
+        holdFrames_ = 0.3 * getSampleRate();  // the preset replaces the knob values: re-send ours after it has loaded
+    }
+    if (holdFrames_ > 0) holdFrames_ -= frames;
+    for (std::size_t i = 0; i < ccParameters_.size() && holdFrames_ <= 0; ++i)
         if (ccDirty_[i].exchange(false)) {
             const std::uint8_t cc[3] = {0xB0, static_cast<std::uint8_t>(kCcControls[i].cc), static_cast<std::uint8_t>(ccParameters_[i]->get())};
-            engine_.sendMidi(cc, 3, 0);
+            engine_.sendMidi(cc, 3, -fifoCount_);
         }
-    keyboardState_.processNextMidiBuffer(midi, 0, buffer.getNumSamples(), true);  // notes played in the editor
+    // Event positions are on the host's timeline: the offset in the block, less the frames already taken from the engine for resampling.
     for (const auto metadata : midi) {
         const juce::MidiMessage message = metadata.getMessage();
         const auto size = static_cast<std::size_t>(message.getRawDataSize());
-        if (size <= 3) engine_.sendMidi(message.getRawData(), size, metadata.samplePosition * ratio_);
+        if (size <= 3) engine_.sendMidi(message.getRawData(), size, metadata.samplePosition * ratio_ - fifoCount_);
     }
 
-    const int frames = buffer.getNumSamples();
-    const bool offline = isNonRealtime();  // a bounce asks for audio faster than it is made: wait for it. Live, a late block is silence.
-    offline_.store(offline, std::memory_order_relaxed);
-    const auto read = [&](float* l, float* r, std::size_t n) { return offline ? engine_.readAudioWaiting(l, r, n, kOfflineWaitMs) : engine_.readAudio(l, r, n); };
+    const auto read = [&](float* l, float* r, std::size_t n) {
+        const bool direct = engine_.targetFill() == 0;  // nothing is rendered ahead: wait for what this block needs
+        return offline || direct ? engine_.readAudioWaiting(l, r, n, declared ? kOfflineWaitMs : 200) : engine_.readAudio(l, r, n);
+    };
     float* left = buffer.getWritePointer(0);
     float* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1) : scratchRight_.data();
     if (std::abs(ratio_ - 1.0) < 1e-9) {
@@ -208,6 +286,7 @@ void ScProcessor::getStateInformation(juce::MemoryBlock& destData) {
     juce::ValueTree state("SchmerzVector");
     state.setProperty("version", kStateVersion, nullptr);
     state.setProperty("outputGainDb", outputGain_->get(), nullptr);
+    state.setProperty("program", currentProgram_.load(), nullptr);
     for (std::size_t i = 0; i < ccParameters_.size(); ++i) state.setProperty("cc" + juce::String(kCcControls[i].cc), ccParameters_[i]->get(), nullptr);
     {
         const std::lock_guard life(lifeMutex_);
@@ -226,6 +305,7 @@ void ScProcessor::setStateInformation(const void* data, int sizeInBytes) {
     for (std::size_t i = 0; i < ccParameters_.size(); ++i)
         if (const juce::var v = state.getProperty("cc" + juce::String(kCcControls[i].cc)); !v.isVoid()) *ccParameters_[i] = static_cast<int>(v);
     restoringState_ = false;
+    if (const juce::var program = state.getProperty("program"); !program.isVoid()) currentProgram_ = juce::jmax(0, static_cast<int>(program));
     resendAll_ = true;  // the restored values go to the instrument once it runs
     bool running;
     {
@@ -245,9 +325,14 @@ juce::String ScProcessor::statusText() const {
     const std::lock_guard life(lifeMutex_);
     juce::String text = juce::String(engine_.status());
     if (engine_.state() == sv::Engine::State::Running)
-        text += juce::String(offline_.load(std::memory_order_relaxed) ? " | offline render" : "") + " | latency " +
-                juce::String(1000.0 * static_cast<double>(engine_.targetFill()) / sv::Engine::kSampleRate, 0) + " ms | underruns " +
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (std::chrono::duration<double>(now - loadAt_).count() >= 1.0) { load_ = const_cast<sv::Engine&>(engine_).takeLoad(); loadAt_ = now; }
+        text += juce::String(offline_.load(std::memory_order_relaxed) ? " | offline render" : "") +
+                (engine_.targetFill() == 0 ? juce::String(" | direct") : " | latency " + juce::String(1000.0 * static_cast<double>(engine_.targetFill()) / sv::Engine::kSampleRate, 0) + " ms") +
+                " | render " + juce::String(juce::roundToInt(load_.render * 100.0)) + "% of real time, " + juce::String(load_.cores, 1) + " cores | underruns " +
                 juce::String(static_cast<juce::int64>(engine_.underruns()));
+    }
     return text;
 }
 

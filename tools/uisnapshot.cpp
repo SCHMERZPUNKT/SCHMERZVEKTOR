@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
         float before = -1, after = -1;
         processor.engine().readParam(13, before);
         auto* target = editor->getComponentAt(dragX, dragY);
+        if (dragDy == 12345) { std::printf("component at (%d,%d): %s\n", dragX, dragY, target ? typeid(*target).name() : "none"); target = nullptr; }  // only say what is there
         if (target && target != editor.get()) {
             const auto down = target->getLocalPoint(editor.get(), juce::Point<float>(static_cast<float>(dragX), static_cast<float>(dragY)));
             const auto mk = [&](juce::Point<float> p, bool dragged) {
