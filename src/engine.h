@@ -2,6 +2,7 @@
 // from. Runs the guest on its own threads; a producer thread renders 128-frame blocks ahead of the reader into a ring buffer,
 // so the reader (a host's audio callback) never waits on the emulation unless it asks to (offline rendering).
 #pragma once
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -32,7 +33,7 @@ public:
     // The instrument program is the largest 32-bit ARM executable under <rootfs>/root/*/bin; returns its guest path, or empty.
     static std::string findProgram(const std::string& rootfs);
 
-    Engine() = default;
+    Engine() { for (auto& x : led_) x = -1; }
     ~Engine() { stop(); }
     Engine(const Engine&) = delete;
 
@@ -51,6 +52,16 @@ public:
     // MIDI for the instrument's external input. `framesAhead` places it that many output frames after the next block to be
     // rendered, which is where the reader will be after `targetFill` frames; use the position inside the host block.
     void sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead = 0);
+
+    // The front panel (encoders, switches, buttons, LEDs) over the instrument's panel input and output, see docs/findings-front-panel.md.
+    void panelEncoder(int encoder, int delta);       // encoder 1..31: a relative move in units of 1/85.33 of the knob's range
+    void panelSwitch(int controller, int value);     // switches 64..70 (positions 0..2), buttons 71..74 (1 pressed, 0 released)
+    int panelLed(int controller) const { return controller >= 0 && controller < 128 ? led_[controller].load() : -1; }  // -1: nothing sent yet
+    std::uint32_t panelLedCount(int controller) const { return controller >= 0 && controller < 128 ? ledCount_[controller].load() : 0; }  // messages seen: a blinking LED
+
+    // Current value (0..1) of the parameter behind external controller `cc` (0..52), read from the instrument's memory.
+    // Only valid for the firmware this was written against (2.9.1); false if it cannot be read.
+    bool readParam(int cc, float& value);
 
     // Screen and touch (800x480), see Process.
     bool frame(std::vector<std::uint32_t>& argb, int& w, int& h, std::uint64_t& seen);
@@ -90,7 +101,9 @@ private:
     std::condition_variable waitCv_;
     std::atomic<std::uint64_t> underruns_{0}, slow_{0}, slowestUs_{0};
 
-    struct Pending { std::uint64_t at; std::vector<std::uint8_t> data; };
+    struct Pending { std::uint64_t at; std::vector<std::uint8_t> data; bool panel = false; };
+    std::array<std::atomic<int>, 128> led_;           // set to -1 in the constructor
+    std::array<std::atomic<std::uint32_t>, 128> ledCount_{};
     std::mutex midiMu_;
     std::vector<Pending> midi_;
     std::atomic<std::uint64_t> produced_{0};         // frames rendered so far: where the next block starts

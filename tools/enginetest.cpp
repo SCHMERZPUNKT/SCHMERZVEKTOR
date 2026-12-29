@@ -55,6 +55,34 @@ int main(int argc, char** argv) {
     std::printf("running %.2f s after start\n", since(t0));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the ring fill
 
+    if (std::getenv("ET_PANEL")) {  // the front panel: moves, switches, LED echoes, values read back
+        auto show = [&](const char* what) {
+            float a = -1, d = -1, v = -1;
+            engine.readParam(13, a); engine.readParam(26, d); engine.readParam(49, v);
+            std::printf("%-34s attack %.4f  delay time %.4f  master %.4f | LEDs 64:%d 67:%d 73:%d 74:%d (74 seen %u times)\n", what, a, d, v,
+                        engine.panelLed(64), engine.panelLed(67), engine.panelLed(73), engine.panelLed(74), engine.panelLedCount(74));
+        };
+        auto wait = [&](int ms) {  // the engine renders only while its audio is being read, as with a host
+            std::vector<float> a(512), b(512);
+            for (int t = 0; t < ms; t += 10) { engine.readAudio(a.data(), b.data(), 512); std::this_thread::sleep_for(std::chrono::microseconds(10667)); }
+        };
+        wait(300);
+        show("start");
+        if (std::getenv("ET_PANEL_MASTER")) {
+            for (int step : {20, 20, 20, 20, 20, 20, -20, -20, -20, -20, -20, -20, -20, -20}) {
+                engine.panelEncoder(22, step); wait(250);
+                float v = -1; engine.readParam(49, v); std::printf("master %+d -> %.4f\n", step, v);
+            }
+        }
+        engine.panelEncoder(1, 40); engine.panelEncoder(16, -20); engine.panelEncoder(22, 85);
+        wait(400); show("after +40, -20, +85 (full range)");
+        engine.panelEncoder(1, -40); engine.panelEncoder(22, -85);
+        wait(400); show("after undoing two of them");
+        engine.panelSwitch(64, 2); engine.panelSwitch(67, 1); engine.panelSwitch(73, 1);
+        wait(600); show("after switches 64=2, 67=1, 73=1");
+        engine.panelSwitch(74, 1); engine.panelSwitch(74, 0);
+        wait(1200); show("after a tap and 1.2 s");
+    }
     std::vector<int> notes;
     if (const char* n = std::getenv("ET_NOTE")) for (const char* c = n; *c;) { notes.push_back(std::atoi(c)); while (*c && *c != ',') ++c; if (*c) ++c; }
     std::vector<float> wav;

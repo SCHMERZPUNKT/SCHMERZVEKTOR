@@ -36,6 +36,7 @@ void Engine::start(Config c) {
     written_ = read_ = produced_ = 0;
     underruns_ = slow_ = slowestUs_ = 0;
     midi_.clear();
+    for (auto& x : led_) x = -1;
     { std::lock_guard lk(statusMu_); failure_.clear(); }
     state_ = State::Starting;
     startedAt_ = std::chrono::steady_clock::now();
@@ -110,13 +111,16 @@ void Engine::produce() {
     }
     if (stopping_) return;
     // The ports are registered before activation, so they are known now.
-    std::size_t out[2] = {SIZE_MAX, SIZE_MAX}, midiIn = SIZE_MAX, k = 0;
+    std::size_t out[2] = {SIZE_MAX, SIZE_MAX}, midiIn = SIZE_MAX, panelIn = SIZE_MAX, panelOut = SIZE_MAX, k = 0;
     const auto& ports = proc_->jackPorts();
     for (std::size_t i = 0; i < ports.size(); ++i) {
         if (!ports[i].midi && ports[i].out && k < 2) out[k++] = i;
         if (ports[i].midi && !ports[i].out && ports[i].name.find("external_midi_in") != std::string::npos) midiIn = i;
+        const auto& nm = ports[i].name;
+        if (ports[i].midi && !ports[i].out && nm.size() > 8 && nm.compare(nm.size() - 8, 8, ":midi_in") == 0) panelIn = i;
+        if (ports[i].midi && ports[i].out && nm.size() > 9 && nm.compare(nm.size() - 9, 9, ":midi_out") == 0) panelOut = i;
     }
-    if (out[1] == SIZE_MAX || midiIn == SIZE_MAX) {
+    if (out[1] == SIZE_MAX || midiIn == SIZE_MAX || panelIn == SIZE_MAX) {
         std::lock_guard lk(statusMu_);
         failure_ = "the instrument did not register the expected audio and MIDI ports";
         state_ = State::Failed;
@@ -146,7 +150,7 @@ void Engine::produce() {
                 if (midi_[i].at < end) { due.push_back(std::move(midi_[i])); midi_.erase(midi_.begin() + i); } else ++i;
             }
         }
-        for (auto& m : due) proc_->jackMidiIn(midiIn, static_cast<u32>(m.at > start ? m.at - start : 0), m.data.data(), static_cast<u32>(m.data.size()));
+        for (auto& m : due) proc_->jackMidiIn(m.panel ? panelIn : midiIn, static_cast<u32>(m.at > start ? m.at - start : 0), m.data.data(), static_cast<u32>(m.data.size()));
         due.clear();
         const auto t0 = clk::now();
         if (!proc_->jackProcess(kBlock)) {
@@ -160,6 +164,8 @@ void Engine::produce() {
         if (us > 1000000ull * kBlock / kSampleRate) ++slow_;
         if (us > 10000) { std::lock_guard lk(statusMu_); if (stalls_.size() < 200) stalls_.push_back({std::chrono::duration<double, std::milli>(t0 - startedAt_).count(), us / 1000.0}); }
         for (auto prev = slowestUs_.load(); us > prev && !slowestUs_.compare_exchange_weak(prev, us);) {}
+        for (auto& [port, bytes] : proc_->jackMidiOut())  // LED states and the like, from the instrument to its panel
+            if (port == panelOut && bytes.size() == 3 && bytes[0] == 0xB0 && bytes[1] < 128) { led_[bytes[1]] = bytes[2]; ++ledCount_[bytes[1]]; }
         const float* l = proc_->jackAudio(out[0]);
         const float* r = proc_->jackAudio(out[1]);
         const std::uint64_t w = written_.load();
@@ -215,6 +221,36 @@ std::size_t Engine::readAudioWaiting(float* left, float* right, std::size_t fram
 void Engine::sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead) {
     std::lock_guard lk(midiMu_);
     midi_.push_back({produced_.load() + static_cast<std::uint64_t>(std::max(0.0, framesAhead)), std::vector<std::uint8_t>(data, data + size)});
+}
+
+void Engine::panelEncoder(int encoder, int delta) {
+    if (encoder < 1 || encoder > 31) return;
+    // A real encoder sends small steps; one big move (about 85 units) behaved erratically on a volume knob, so it is split.
+    const std::uint64_t now = produced_.load();
+    std::lock_guard lk(midiMu_);
+    for (std::uint64_t i = 0; delta != 0; i += 2) {
+        const int step = std::clamp(delta, -16, 16);
+        delta -= step;
+        const int v = step < 0 ? 16383 + step : step;  // 14 bits; the instrument reads v >= 8192 as v - 16383 (not 16384); low 7 bits go first
+        midi_.push_back({now + i, {0xB0, static_cast<std::uint8_t>(encoder + 32), static_cast<std::uint8_t>(v & 127)}, true});
+        midi_.push_back({now + i + 1, {0xB0, static_cast<std::uint8_t>(encoder), static_cast<std::uint8_t>(v >> 7)}, true});
+    }
+}
+
+void Engine::panelSwitch(int controller, int value) {
+    if (controller < 64 || controller > 74) return;
+    std::lock_guard lk(midiMu_);
+    midi_.push_back({produced_.load(), {0xB0, static_cast<std::uint8_t>(controller), static_cast<std::uint8_t>(value & 127)}, true});
+}
+
+bool Engine::readParam(int cc, float& value) {
+    std::lock_guard lk(procMu_);
+    if (!proc_ || cc < 0 || cc > 52) return false;
+    auto rd = [&](u32 a, u32& out) { if (!proc_->mem.ok(a, 4, kRead)) return false; std::memcpy(&out, proc_->mem.host(a), 4); return true; };
+    u32 ptr = 0, bits = 0;
+    if (!rd(0x182008 + (static_cast<u32>(cc) + 0x132) * 4, ptr) || !ptr || !rd(ptr, bits)) return false;  // table of parameter pointers, firmware 2.9.1
+    std::memcpy(&value, &bits, 4);
+    return value >= 0.f && value <= 1.0001f;
 }
 
 bool Engine::frame(std::vector<std::uint32_t>& argb, int& w, int& h, std::uint64_t& seen) { std::lock_guard lk(procMu_); return proc_ && proc_->frame(argb, w, h, seen); }

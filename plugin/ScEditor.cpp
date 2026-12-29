@@ -36,41 +36,48 @@ void ScreenView::mouseDrag(const juce::MouseEvent& e) {
 void ScreenView::mouseUp(const juce::MouseEvent&) { processor_.engine().touchUp(0); }
 
 ScEditor::ScEditor(ScProcessor& owner)
-    : AudioProcessorEditor(&owner), processor_(owner), screen_(owner),
+    : AudioProcessorEditor(&owner), processor_(owner), panel_(owner), screen_(owner),
       keyboard_(owner.keyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard) {
-    status_.setFont(juce::FontOptions(13.0f));
+    addAndMakeVisible(root_);
+    status_.setFont(juce::FontOptions(15.0f));
     status_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-    addAndMakeVisible(status_);
     folder_.onClick = [this] { chooseFolder(); };
     latency_.onClick = [this] { showLatencyMenu(); };
-    addAndMakeVisible(folder_);
-    addAndMakeVisible(latency_);
-    addAndMakeVisible(screen_);
+    root_.addAndMakeVisible(status_);
+    root_.addAndMakeVisible(folder_);
+    root_.addAndMakeVisible(latency_);
+    root_.addAndMakeVisible(panel_);
+    root_.addAndMakeVisible(screen_);  // above the panel's bezel
     keyboard_.setAvailableRange(24, 96);
-    addAndMakeVisible(keyboard_);
-    setSize(ScreenView::kWidth, kBarHeight + ScreenView::kHeight + kKeyboardHeight);
-    setResizable(false, false);
+    root_.addAndMakeVisible(keyboard_);
+    setResizable(true, true);
+    setResizeLimits(kDesignWidth / 2, kDesignHeight / 2, kDesignWidth * 2, kDesignHeight * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(kDesignWidth) / kDesignHeight);
+    setSize(kDesignWidth * 3 / 4, kDesignHeight * 3 / 4);
     startTimerHz(30);
 }
 
 ScEditor::~ScEditor() { stopTimer(); }
 
-void ScEditor::paint(juce::Graphics& g) { g.fillAll(juce::Colour(0xff1b1b1f)); }
+void ScEditor::paint(juce::Graphics& g) { g.fillAll(juce::Colour(0xff14161c)); }
 
 void ScEditor::resized() {
-    auto area = getLocalBounds();
-    auto bar = area.removeFromTop(kBarHeight).reduced(6, 3);
-    latency_.setBounds(bar.removeFromRight(70));
-    bar.removeFromRight(4);
-    folder_.setBounds(bar.removeFromRight(60));
-    bar.removeFromRight(8);
+    root_.setBounds(0, 0, kDesignWidth, kDesignHeight);
+    root_.setTransform(juce::AffineTransform::scale(static_cast<float>(getWidth()) / kDesignWidth));
+    auto bar = juce::Rectangle<int>(0, 0, kDesignWidth, kBarHeight).reduced(8, 3);
+    latency_.setBounds(bar.removeFromRight(90));
+    bar.removeFromRight(6);
+    folder_.setBounds(bar.removeFromRight(80));
+    bar.removeFromRight(10);
     status_.setBounds(bar);
-    screen_.setBounds(area.removeFromTop(ScreenView::kHeight));
-    keyboard_.setBounds(area);
+    panel_.setBounds(0, 0, PanelView::kWidth, PanelView::kHeight + kBarHeight);
+    screen_.setBounds(panel_.screenArea());
+    keyboard_.setBounds(0, kBarHeight + PanelView::kHeight, kDesignWidth, kKeyboardHeight);
 }
 
 void ScEditor::timerCallback() {
     screen_.refresh();
+    panel_.refresh();
     status_.setText(processor_.statusText(), juce::dontSendNotification);
 }
 

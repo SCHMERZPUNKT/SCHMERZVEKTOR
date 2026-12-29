@@ -49,7 +49,7 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
         COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(SCHMERZVECTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp)
+    target_sources(SCHMERZVECTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
     target_include_directories(SCHMERZVECTOR PRIVATE plugin)
     target_compile_definitions(SCHMERZVECTOR PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(SCHMERZVECTOR PRIVATE sv_core juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
@@ -63,7 +63,7 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
 
     # Opens the plugin's editor off screen and writes a PNG (tools/uisnapshot.cpp).
     juce_add_console_app(uisnapshot PRODUCT_NAME "uisnapshot")
-    target_sources(uisnapshot PRIVATE tools/uisnapshot.cpp plugin/ScProcessor.cpp plugin/ScEditor.cpp)
+    target_sources(uisnapshot PRIVATE tools/uisnapshot.cpp plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
     target_include_directories(uisnapshot PRIVATE plugin)
     target_compile_definitions(uisnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="SCHMERZVECTOR" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(uisnapshot PRIVATE sv_core juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_basics juce::juce_recommended_config_flags)

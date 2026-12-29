@@ -21,14 +21,13 @@ Nothing has been run in a DAW. What has been run, and what was found, is in the 
 - Speed, one Apple-silicon Mac under heavy load: the audio path needs about 2.2 ms per 2.67 ms of audio and a look-ahead buffer
   (21 to 171 ms, default 43 ms) absorbs the stalls; underruns still happened in some runs at the shorter settings.
 
-Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the front-panel link (so most sound
-parameters can only be reached by loading presets), MIDI output, host MIDI clock, several instances. The NEON check covers
+Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the host MIDI clock, MIDI output, host MIDI clock, several instances. The NEON check covers
 translation only; the output was never compared with a real device.
 
 ## The plugin
 
-`SCHMERZVECTOR` is a JUCE 8 synth plugin (VST3, AU, standalone; stereo out, MIDI in). Its editor is the instrument's own
-800x480 touchscreen at 1:1 (the mouse is a finger) with a piano under it. The instrument runs inside the plugin; the
+`SCHMERZVECTOR` is a JUCE 8 synth plugin (VST3, AU, standalone; stereo out, MIDI in). Its editor is the instrument's front panel
+with its 800x480 touchscreen in the middle (the mouse is a finger) and a piano under it; the window scales. The instrument runs inside the plugin; the
 filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen once with the editor's `folder` button (default
 `~/.local/share/SCHMERZVECTOR/rootfs`, or `$SCHMERZVECTOR_ROOTFS`). Nothing of the manufacturer's is inside the plugin.
 
@@ -36,11 +35,11 @@ filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen onc
 - Start-up takes about 2 s (the instrument boots, then plays a chord to itself to warm up).
 - State: the files the instrument keeps under its `/tmp` (its settings and the presets saved in it) are saved with the project.
   Unsaved changes to the current sound are only in its memory and are **not** saved: store them as a preset on the instrument.
-- What you can do from the plugin: play it (MIDI, the piano), choose and load presets on its touchscreen, move the orbit pad, tap its
-  selectors, and automate ten knobs (envelope, effect levels, volume) as host parameters. The on-screen knobs cannot be dragged
-  and the hardware's other knobs (filters, oscillators) need its front-panel link, which is not done; see
-  [docs/findings-controls.md](docs/findings-controls.md).
-- Not done: MIDI clock from the host transport, the front-panel link, resizing the window, MPE
+- What you can do from the plugin: play it (MIDI, the piano); use its front panel, laid out like the hardware (25 encoders, 7
+  switches, 4 buttons and the LEDs: drag a knob up or down, click a switch, press a button); use its touchscreen (presets, the orbit
+  pad, selectors); and automate ten knobs as host parameters. The panel's layout was taken from a photo of the hardware, with controls
+  drawn here. See [docs/findings-front-panel.md](docs/findings-front-panel.md) and [docs/findings-controls.md](docs/findings-controls.md).
+- Not done: MIDI clock from the host transport, MPE
   testing, front-panel (hardware controller) input.
 
 ## Build and run

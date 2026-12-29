@@ -1,6 +1,8 @@
 // Opens the plugin's editor off screen and writes what it shows as a PNG: uisnapshot <out.png> [seconds-to-wait] [x,y tap]
+// uisnapshot <out.png> <seconds> <tapx,tapy|-> [dragx,dragy,dy]: a drag (editor pixels) goes to whatever control is there, e.g. a panel knob.
 // (x,y in the screen's own 800x480 coordinates; the tap goes through the editor's mouse handlers)
 #include <cstdio>
+#include <typeinfo>
 #include <cstdlib>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -22,6 +24,8 @@ int main(int argc, char** argv) {
     if (argc > 3) std::sscanf(argv[3], "%d,%d", &tapX, &tapY);
     ScreenView* screen = nullptr;
     for (auto* child : editor->getChildren()) if (auto* s = dynamic_cast<ScreenView*>(child)) screen = s;
+    int dragX = -1, dragY = 0, dragDy = 0;
+    if (argc > 4) std::sscanf(argv[4], "%d,%d,%d", &dragX, &dragY, &dragDy);
     juce::AudioBuffer<float> audio(2, 512);
     juce::MidiBuffer midi;
     const auto start = juce::Time::getMillisecondCounterHiRes();
@@ -37,6 +41,27 @@ int main(int argc, char** argv) {
         };
         if (screen && tapX >= 0 && !tapped && t > seconds - 2.0) { screen->mouseDown(event({static_cast<float>(tapX), static_cast<float>(tapY)}, false)); tapped = true; }
         if (screen && tapped && !released && t > seconds - 1.5) { screen->mouseUp(event({static_cast<float>(tapX), static_cast<float>(tapY)}, true)); released = true; }
+    }
+    if (dragX >= 0) {
+        float before = -1, after = -1;
+        processor.engine().readParam(13, before);
+        auto* target = editor->getComponentAt(dragX, dragY);
+        if (target && target != editor.get()) {
+            const auto down = target->getLocalPoint(editor.get(), juce::Point<float>(static_cast<float>(dragX), static_cast<float>(dragY)));
+            const auto mk = [&](juce::Point<float> p, bool dragged) {
+                return juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys(), 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, target, target,
+                                        juce::Time::getCurrentTime(), down, juce::Time::getCurrentTime(), 1, dragged);
+            };
+            target->mouseDown(mk(down, false));
+            for (int i = 1; i <= 10; ++i) {
+                target->mouseDrag(mk({down.x, down.y + dragDy * i / 10.0f}, true));
+                for (int k = 0; k < 20; ++k) { juce::MessageManager::getInstance()->runDispatchLoopUntil(10); processor.processBlock(audio, midi); }
+            }
+            target->mouseUp(mk({down.x, down.y + dragDy}, true));
+            for (int k = 0; k < 40; ++k) { juce::MessageManager::getInstance()->runDispatchLoopUntil(10); processor.processBlock(audio, midi); }
+        }
+        processor.engine().readParam(13, after);
+        std::printf("drag of %d at (%d,%d): control %s, attack %.4f -> %.4f\n", dragDy, dragX, dragY, target ? typeid(*target).name() : "none", before, after);
     }
     std::printf("status: %s\n", processor.statusText().toRawUTF8());
     const juce::Image image = editor->createComponentSnapshot(editor->getLocalBounds());

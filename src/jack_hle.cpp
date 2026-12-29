@@ -47,7 +47,26 @@ bool Process::jackProcess(u32 nframes) {
     jack_.posted = std::chrono::steady_clock::now();
     jack_.phase = 2;
     jack_.cv.notify_all();
-    return jack_.cv.wait_for(lk, std::chrono::seconds(5), [&] { return jack_.phase == 1 || dead; }) && !dead;
+    const bool ok = jack_.cv.wait_for(lk, std::chrono::seconds(5), [&] { return jack_.phase == 1 || dead; }) && !dead;
+    if (ok)  // keep what the instrument wrote to its MIDI outputs (bounded)
+        for (size_t i = 0; i < jack_.ports.size(); ++i) {
+            const auto& p = jack_.ports[i];
+            if (!p.midi || !p.out || jack_.midiOut.size() > 20000) continue;
+            const u32* hdr = reinterpret_cast<const u32*>(mem.host(p.buf));
+            u32 off = 8;
+            for (u32 e = 0; e < hdr[0] && off + 8 <= kMidiBuf; ++e) {
+                const u32* ev = reinterpret_cast<const u32*>(mem.host(p.buf + off));
+                if (ev[1] > 64 || off + 8 + ev[1] > kMidiBuf) break;
+                jack_.midiOut.push_back({i, std::vector<u8>(mem.host(p.buf + off + 8), mem.host(p.buf + off + 8) + ev[1])});
+                off += 8 + ((ev[1] + 3) & ~3u);
+            }
+        }
+    return ok;
+}
+
+std::vector<std::pair<size_t, std::vector<u8>>> Process::jackMidiOut() {
+    std::lock_guard lk(jack_.mu);
+    return std::exchange(jack_.midiOut, {});
 }
 
 long Process::hle(GuestThread& t, u32 n) {

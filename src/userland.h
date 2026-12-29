@@ -183,6 +183,8 @@ public:
     void jackStats(double& startMs, double& runMs) const { const u64 c = jack_.cycles ? jack_.cycles.load() : 1; startMs = jack_.startNs / 1e6 / c; runMs = jack_.runNs / 1e6 / c; }
     const float* jackAudio(size_t port) const;                              // `nframes` floats of an audio port, valid after jackProcess
     void jackMidiIn(size_t port, u32 frame, const u8* data, u32 n);         // queued for the next jackProcess
+    // What the instrument wrote to its MIDI output ports since the last call: (port index, message bytes), oldest first.
+    std::vector<std::pair<size_t, std::vector<u8>>> jackMidiOut();
     long hle(GuestThread& t, u32 n);
     long sdlCall(GuestThread& t, u32 n);
 
@@ -208,6 +210,7 @@ private:
         std::vector<JackPort> ports;
         struct Ev { size_t port; u32 frame; std::vector<u8> data; };
         std::vector<Ev> midiIn;
+        std::vector<std::pair<size_t, std::vector<u8>>> midiOut;
     } jack_;
     std::map<std::string, std::string> overlay_;  // leaf name of a guest library -> host path of the generated one replacing it
     Gfx gfx_;

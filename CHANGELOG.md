@@ -34,3 +34,6 @@ The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`.
 - Ten host parameters for the knobs that answer to MIDI controllers on the instrument's external input (found by probing,
   `docs/findings-controls.md`); sent when changed and again after the instrument starts. `svtrace` got drag, controller and
   probe scripting (`SV_DRAG`, `SV_CC`, `SV_PROBE`). `docs/findings-plugin.md`.
+- Front panel: encoders 1-25, switches 64-70, buttons 71-74 and the LEDs, over the instrument's panel MIDI ports (`Engine::panel*`);
+  knob values read back from the instrument's memory (firmware 2.9.1 addresses). The plugin editor is now a panel laid out like the
+  hardware, scaled to the window, with the touchscreen in the middle. `docs/findings-front-panel.md`.

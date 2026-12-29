@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <atomic>
 #include <algorithm>
@@ -104,7 +105,7 @@ int main(int argc, char** argv) {
     // SV_TOUCH="2:400,240:0.2;5:100,50:1": at 2 s press at (400,240) for 0.2 s; then at 5 s press (100,50) for 1 s.
     std::thread script;
     std::atomic<bool> scriptStop{false};
-    if (std::getenv("SV_SHOT") || std::getenv("SV_TOUCH") || std::getenv("SV_DRAG") || std::getenv("SV_CC")) script = std::thread([&] {
+    if (std::getenv("SV_SHOT") || std::getenv("SV_TOUCH") || std::getenv("SV_DRAG") || std::getenv("SV_CC") || std::getenv("SV_TOUCH2") || std::getenv("SV_ENC") || std::getenv("SV_BTN")) script = std::thread([&] {
         using clk = std::chrono::steady_clock;
         struct Ev { double at; int kind; int x, y; };  // kind 0 shot, 1 down, 2 up, 3 move, 4 controller (x = number, y = value)
         std::vector<Ev> evs;
@@ -112,6 +113,22 @@ int main(int argc, char** argv) {
         if (const char* tc = std::getenv("SV_TOUCH")) for (const char* c = tc; *c;) {
             double at = 0, hold = 0; int x = 0, y = 0;
             if (std::sscanf(c, "%lf:%d,%d:%lf", &at, &x, &y, &hold) == 4) { evs.push_back({at, 1, x, y}); evs.push_back({at + hold, 2, x, y}); }
+            while (*c && *c != ';') ++c; if (*c) ++c;
+        }
+        if (const char* tc = std::getenv("SV_TOUCH2")) for (const char* c = tc; *c;) {  // a second finger (slot 1), same format as SV_TOUCH
+            double at = 0, hold = 0; int x = 0, y = 0;
+            if (std::sscanf(c, "%lf:%d,%d:%lf", &at, &x, &y, &hold) == 4) { evs.push_back({at, 5, x, y}); evs.push_back({at + hold, 6, x, y}); }
+            while (*c && *c != ';') ++c; if (*c) ++c;
+        }
+        // SV_ENC="3:1:+200;4:21:-50": at 3 s move panel encoder 1 by +200 (14-bit relative); SV_BTN="5:64:1;5.3:64:0": panel controller 64 = 1 then 0
+        if (const char* ec = std::getenv("SV_ENC")) for (const char* c = ec; *c;) {
+            double at = 0; int n = 0, d = 0;
+            if (std::sscanf(c, "%lf:%d:%d", &at, &n, &d) == 3) evs.push_back({at, 7, n, d});
+            while (*c && *c != ';') ++c; if (*c) ++c;
+        }
+        if (const char* bc = std::getenv("SV_BTN")) for (const char* c = bc; *c;) {
+            double at = 0; int n = 0, v = 0;
+            if (std::sscanf(c, "%lf:%d:%d", &at, &n, &v) == 3) evs.push_back({at, 8, n, v});
             while (*c && *c != ';') ++c; if (*c) ++c;
         }
         if (const char* cc = std::getenv("SV_CC")) for (const char* c = cc; *c;) {  // SV_CC="4:49:127;5:13:64": at 4 s controller 49 = 127 on the external MIDI input
@@ -140,6 +157,17 @@ int main(int argc, char** argv) {
             if (e.kind == 1) p.touchDown(0, tid++, e.x, e.y);
             else if (e.kind == 2) p.touchUp(0);
             else if (e.kind == 3) p.touchMove(0, e.x, e.y);
+            else if (e.kind == 5) p.touchDown(1, 100 + tid++, e.x, e.y);
+            else if (e.kind == 6) p.touchUp(1);
+            else if (e.kind == 7 || e.kind == 8) {
+                size_t pan = SIZE_MAX;
+                for (size_t i = 0; i < p.jackPorts().size(); ++i) { const auto& nm = p.jackPorts()[i].name; if (!p.jackPorts()[i].out && nm.size() > 8 && nm.compare(nm.size() - 8, 8, ":midi_in") == 0) pan = i; }
+                if (pan != SIZE_MAX && e.kind == 7) {
+                    const int v = e.y & 0x3fff;  // two's complement in 14 bits
+                    const uint8_t lsb[3] = {0xB0, static_cast<uint8_t>(e.x + 32), static_cast<uint8_t>(v & 127)}, msb[3] = {0xB0, static_cast<uint8_t>(e.x), static_cast<uint8_t>(v >> 7)};
+                    p.jackMidiIn(pan, 0, lsb, 3); p.jackMidiIn(pan, 1, msb, 3);
+                } else if (pan != SIZE_MAX) { const uint8_t m[3] = {0xB0, static_cast<uint8_t>(e.x), static_cast<uint8_t>(e.y)}; p.jackMidiIn(pan, 0, m, 3); }
+            }
             else if (e.kind == 4) {
                 size_t ext = SIZE_MAX;
                 for (size_t i = 0; i < p.jackPorts().size(); ++i) if (p.jackPorts()[i].name.find("external_midi_in") != std::string::npos) ext = i;
@@ -183,20 +211,75 @@ int main(int argc, char** argv) {
             }
             return n;
         };
+        if (std::getenv("SV_PROBE_BTN")) {  // controllers 64..74: press (1), release (0), again, then 2 and 0; the screen change of each step
+            const bool taps = std::strlen(std::getenv("SV_PROBE_BTN")) > 1;  // SV_PROBE_BTN=71,72: those only, four quick presses each
+            for (int cc = 64; cc <= 74 && !p.dead; ++cc) {
+                if (taps && !std::strstr(std::getenv("SV_PROBE_BTN"), std::to_string(cc).c_str())) continue;
+                std::string line;
+                std::vector<int> pattern = taps ? std::vector<int>{1, 0, 1, 0, 1, 0, 1, 0} : std::vector<int>{1, 0, 1, 0, 2, 0};
+                for (int v : pattern) {
+                    const uint8_t m[3] = {0xB0, static_cast<uint8_t>(cc), static_cast<uint8_t>(v)};
+                    p.jackMidiIn(idx, 0, m, 3); std::this_thread::sleep_for(taps ? 250ms : 400ms);
+                    if (!grab(cur)) break;
+                    int a0, b0, a1, b1; const int n = changed(prev, cur, a0, b0, a1, b1); prev = cur;
+                    char b[96]; std::snprintf(b, sizeof b, " v%d:%d", v, n); line += b;
+                    if (n > 60) { std::snprintf(b, sizeof b, "(%d,%d-%d,%d)", a0, b0, a1, b1); line += b; }
+                }
+                std::fprintf(stderr, "[probe] button %d:%s\n", cc, line.c_str());
+            }
+            return;
+        }
         for (int cc = 0; cc < 128 && !p.dead; ++cc) {
             // two different values: a real control shows a change both times
+            if (std::getenv("SV_PROBE_ENC") && (cc < 1 || cc > 31)) continue;
+            // SV_PROBE_ENC: a panel encoder is a 14-bit signed move, low 7 bits on cc+32 first, then the high 7 bits on cc
+            const bool enc = std::getenv("SV_PROBE_ENC") != nullptr;
+            const uint8_t lsbUp[3] = {0xB0, static_cast<uint8_t>(cc + 32), 60}, msbUp[3] = {0xB0, static_cast<uint8_t>(cc), 0};
+            const uint8_t lsbDn[3] = {0xB0, static_cast<uint8_t>(cc + 32), 60}, msbDn[3] = {0xB0, static_cast<uint8_t>(cc), 127};
             const uint8_t hi[3] = {0xB0, static_cast<uint8_t>(cc), 120}, lo[3] = {0xB0, static_cast<uint8_t>(cc), 8};
-            p.jackMidiIn(idx, 0, hi, 3); std::this_thread::sleep_for(350ms);
+            if (enc) { p.jackMidiIn(idx, 0, lsbUp, 3); p.jackMidiIn(idx, 1, msbUp, 3); } else p.jackMidiIn(idx, 0, hi, 3);
+            std::this_thread::sleep_for(350ms);
             if (!grab(cur)) break;
             int a0, b0, a1, b1; const int n1 = changed(prev, cur, a0, b0, a1, b1);
             prev = cur;
-            p.jackMidiIn(idx, 0, lo, 3); std::this_thread::sleep_for(350ms);
+            if (enc) { p.jackMidiIn(idx, 0, lsbDn, 3); p.jackMidiIn(idx, 1, msbDn, 3); } else p.jackMidiIn(idx, 0, lo, 3);
+            std::this_thread::sleep_for(350ms);
             if (!grab(cur)) break;
             int c0, d0, c1, d1; const int n2 = changed(prev, cur, c0, d0, c1, d1);
             prev = cur;
             if (n1 > 60 && n2 > 60) std::fprintf(stderr, "[probe] controller %3d: %4d / %4d pixels, box (%d,%d)-(%d,%d)\n", cc, n1, n2, std::min(a0, c0), std::min(b0, d0), std::max(a1, c1), std::max(b1, d1));
         }
         std::fprintf(stderr, "[probe] done\n");
+    });
+    // SV_PROBE_PARAM=<delta>: for panel encoders 1..31, move by +delta then -delta, and list which of the instrument's 53
+    // externally controllable parameters (read from its memory) changed. Needs SV_JACK_SECONDS; SV_TOUCH can pick a page first.
+    std::thread pprobe;
+    if (const char* dl = std::getenv("SV_PROBE_PARAM")) pprobe = std::thread([&p, delta = std::atoi(dl)] {
+        using namespace std::chrono_literals;
+        while (!p.jackActive() && !p.dead) std::this_thread::sleep_for(20ms);
+        size_t pan = SIZE_MAX;
+        for (size_t i = 0; i < p.jackPorts().size(); ++i) { const auto& nm = p.jackPorts()[i].name; if (!p.jackPorts()[i].out && nm.size() > 8 && nm.compare(nm.size() - 8, 8, ":midi_in") == 0) pan = i; }
+        std::this_thread::sleep_for(5s);
+        auto rd32 = [&](sv::u32 a) { sv::u32 v = 0; if (p.mem.ok(a, 4, sv::kRead)) std::memcpy(&v, p.mem.host(a), 4); return v; };
+        auto snapshot = [&] { std::vector<float> v(53, NAN); for (int cc = 0; cc < 53; ++cc) { const sv::u32 ptr = rd32(0x182008 + (cc + 0x132) * 4); if (ptr) { sv::u32 b = rd32(ptr); std::memcpy(&v[cc], &b, 4); } } return v; };
+        auto move = [&](int enc, int d) {
+            const int v = d & 0x3fff;
+            const uint8_t lsb[3] = {0xB0, static_cast<uint8_t>(enc + 32), static_cast<uint8_t>(v & 127)}, msb[3] = {0xB0, static_cast<uint8_t>(enc), static_cast<uint8_t>(v >> 7)};
+            p.jackMidiIn(pan, 0, lsb, 3); p.jackMidiIn(pan, 1, msb, 3);
+        };
+        const auto base = snapshot();
+        std::fprintf(stderr, "[param] parameters present at external controller:");
+        for (int cc = 0; cc < 53; ++cc) if (!std::isnan(base[cc])) std::fprintf(stderr, " %d", cc);
+        std::fprintf(stderr, "\n");
+        for (int enc = 1; enc <= 31 && !p.dead; ++enc) {
+            const auto before = snapshot();
+            move(enc, delta); std::this_thread::sleep_for(300ms);
+            const auto after = snapshot();
+            move(enc, -delta); std::this_thread::sleep_for(300ms);
+            std::string line;
+            for (int cc = 0; cc < 53; ++cc) if (!std::isnan(before[cc]) && before[cc] != after[cc]) { char b[64]; std::snprintf(b, sizeof b, " [cc%d %.4g->%.4g]", cc, before[cc], after[cc]); line += b; }
+            std::fprintf(stderr, "[param] encoder %2d:%s\n", enc, line.empty() ? " (no change)" : line.c_str());
+        }
     });
     // (SV_DRAG="2:755,80>755,200:1.5": at 2 s press at (755,80), move to (755,200) over 1.5 s, release. Several, separated by ';'.)
     // SV_PROF=1: sample where the guest threads are every 200 us and print the busiest places at the end.
@@ -214,10 +297,26 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     });
+    // SV_MIDIOUT=1: print what the instrument sends on its MIDI output ports (with the time since start)
+    std::thread outlog;
+    if (std::getenv("SV_MIDIOUT")) outlog = std::thread([&p] {
+        using namespace std::chrono_literals;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!p.dead) {
+            for (auto& [port, bytes] : p.jackMidiOut()) {
+                char b[256]; int n = std::snprintf(b, sizeof b, "[midiout %6.2f s] %s:", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), p.jackPorts()[port].name.c_str());
+                for (auto x : bytes) n += std::snprintf(b + n, sizeof b - n, " %02x", x);
+                std::fprintf(stderr, "%s\n", b);
+            }
+            std::this_thread::sleep_for(20ms);
+        }
+    });
     const int rc = p.run();
+    if (outlog.joinable()) outlog.join();
     scriptStop = true;
     if (script.joinable()) script.join();
     if (probe.joinable()) probe.join();
+    if (pprobe.joinable()) pprobe.join();
     profStop = true;
     if (prof.joinable()) {
         prof.join();
