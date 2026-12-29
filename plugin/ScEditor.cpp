@@ -45,7 +45,7 @@ void ScEditor::Bar::paint(juce::Graphics& g) {
     g.fillRect(0, getHeight() - 1, getWidth(), 1);
     g.setColour(bar::kInk);
     g.setFont(juce::Font(bar::font(15, 2, 0.16f)));
-    g.drawText("SCHMERZVECTOR", juce::Rectangle<int>(14, 0, 190, getHeight()), juce::Justification::centredLeft);
+    g.drawText("SCHMERZVEKTOR", juce::Rectangle<int>(14, 0, 190, getHeight()), juce::Justification::centredLeft);
 }
 
 ScEditor::ScEditor(ScProcessor& owner)
@@ -59,7 +59,7 @@ ScEditor::ScEditor(ScProcessor& owner)
     root_.addAndMakeVisible(bar_);  // last: on top of the panel, which reaches under the bar
     // The version, dim, at the left of the status; the tooltip has the exact build (git describe).
     version_.setText("v" SV_BUILD_VERSION, juce::dontSendNotification);
-    version_.setTooltip("SCHMERZVECTOR " SV_BUILD_VERSION " (build " SV_BUILD_DESCRIBE ")");
+    version_.setTooltip("SCHMERZVEKTOR " SV_BUILD_VERSION " (build " SV_BUILD_DESCRIBE ")");
     version_.setFont(juce::Font(bar::font(11, 0, 0.04f)));
     version_.setColour(juce::Label::textColourId, bar::kFaint);
     version_.setJustificationType(juce::Justification::centredRight);

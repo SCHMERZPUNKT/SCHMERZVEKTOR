@@ -11,14 +11,14 @@ constexpr juce::int64 kMaxUserFile = 4 * 1024 * 1024;
 
 juce::PropertiesFile::Options settingsOptions() {
     juce::PropertiesFile::Options options;
-    options.applicationName = "SCHMERZVECTOR";
-    options.folderName = ".config/SCHMERZVECTOR";  // on Linux relative to the home directory; on macOS under Application Support
+    options.applicationName = "SCHMERZVEKTOR";
+    options.folderName = ".config/SCHMERZVEKTOR";  // on Linux relative to the home directory; on macOS under Application Support
     options.filenameSuffix = "settings";
     options.osxLibrarySubFolder = "Application Support";
     return options;
 }
 
-juce::File dataFolder() { return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/share/SCHMERZVECTOR"); }
+juce::File dataFolder() { return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/share/SCHMERZVEKTOR"); }
 }  // namespace
 
 ScProcessor::ScProcessor() : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
@@ -52,7 +52,7 @@ juce::File ScProcessor::rootfs() const {
     auto& self = const_cast<ScProcessor&>(*this);
     const juce::String stored = self.settings_.getUserSettings()->getValue("rootfs");
     if (stored.isNotEmpty()) return juce::File(stored);
-    if (const char* fromEnvironment = std::getenv("SCHMERZVECTOR_ROOTFS")) return juce::File(juce::String(fromEnvironment));
+    if (const char* fromEnvironment = std::getenv("SCHMERZVEKTOR_ROOTFS")) return juce::File(juce::String(fromEnvironment));
     return dataFolder().getChildFile("rootfs");
 }
 
@@ -67,7 +67,7 @@ void ScProcessor::setRootfs(const juce::File& folder) {
 }
 
 int ScProcessor::latencyChoice() const {
-    if (const char* forced = std::getenv("SCHMERZVECTOR_LATENCY")) return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, std::atoi(forced));
+    if (const char* forced = std::getenv("SCHMERZVEKTOR_LATENCY")) return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, std::atoi(forced));
     auto& self = const_cast<ScProcessor&>(*this);
     return juce::jlimit(0, static_cast<int>(kLatencyFrames.size()) - 1, self.settings_.getUserSettings()->getIntValue("latencyMode", 2));
 }
@@ -81,7 +81,7 @@ void ScProcessor::setLatencyChoice(int choice) {  // the user's choice in the ed
     applyLatency();
 }
 
-void ScProcessor::applyLatency() {  // makes the current choice (saved, or forced by SCHMERZVECTOR_LATENCY for tests) take effect; saves nothing
+void ScProcessor::applyLatency() {  // makes the current choice (saved, or forced by SCHMERZVEKTOR_LATENCY for tests) take effect; saves nothing
     const int frames = kLatencyFrames[static_cast<std::size_t>(latencyChoice())];
     {
         const std::lock_guard life(lifeMutex_);
@@ -283,7 +283,7 @@ void ScProcessor::unpackUserData(const juce::ValueTree& from) {
 }
 
 void ScProcessor::getStateInformation(juce::MemoryBlock& destData) {
-    juce::ValueTree state("SchmerzVector");
+    juce::ValueTree state("SchmerzVektor");
     state.setProperty("version", kStateVersion, nullptr);
     state.setProperty("outputGainDb", outputGain_->get(), nullptr);
     state.setProperty("program", currentProgram_.load(), nullptr);
@@ -299,7 +299,7 @@ void ScProcessor::setStateInformation(const void* data, int sizeInBytes) {
     const auto xml = getXmlFromBinary(data, sizeInBytes);
     if (!xml) return;
     const juce::ValueTree state = juce::ValueTree::fromXml(*xml);
-    if (!state.hasType("SchmerzVector")) return;
+    if (!state.hasType("SchmerzVektor")) return;
     restoringState_ = true;
     if (const juce::var gain = state.getProperty("outputGainDb"); !gain.isVoid()) *outputGain_ = static_cast<float>(gain);
     for (std::size_t i = 0; i < ccParameters_.size(); ++i)

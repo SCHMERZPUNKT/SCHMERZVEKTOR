@@ -25,8 +25,8 @@ int main(int argc, char** argv) {
     o.rootfs = argv[1];
     while (o.rootfs.size() > 1 && o.rootfs.back() == '/') o.rootfs.pop_back();
     const char* home = std::getenv("HOME");
-    o.runroot = std::string(home ? home : ".") + "/.local/share/SCHMERZVECTOR/run";
-    ::mkdir((std::string(home ? home : ".") + "/.local/share/SCHMERZVECTOR").c_str(), 0755);
+    o.runroot = std::string(home ? home : ".") + "/.local/share/SCHMERZVEKTOR/run";
+    ::mkdir((std::string(home ? home : ".") + "/.local/share/SCHMERZVEKTOR").c_str(), 0755);
     ::mkdir(o.runroot.c_str(), 0755);
     for (int i = 2; i < argc; ++i) o.argv.push_back(argv[i]);
     o.cwd = o.argv[0].substr(0, std::max<size_t>(o.argv[0].rfind('/'), 1));  // the guest starts in its own directory
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
         }
         p.die(0);
     });
-    // SV_SHOT="1.5,4": save the screen as PNG at those seconds after start (to ~/.local/share/SCHMERZVECTOR/shots).
+    // SV_SHOT="1.5,4": save the screen as PNG at those seconds after start (to ~/.local/share/SCHMERZVEKTOR/shots).
     // SV_TOUCH="2:400,240:0.2;5:100,50:1": at 2 s press at (400,240) for 0.2 s; then at 5 s press (100,50) for 1 s.
     std::thread script;
     std::atomic<bool> scriptStop{false};
@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
         }
         std::sort(evs.begin(), evs.end(), [](const Ev& a, const Ev& b) { return a.at < b.at; });
         const auto t0 = clk::now();
-        const std::string dir = std::string(std::getenv("HOME")) + "/.local/share/SCHMERZVECTOR/shots";
+        const std::string dir = std::string(std::getenv("HOME")) + "/.local/share/SCHMERZVEKTOR/shots";
         ::mkdir(dir.c_str(), 0755);
         int tid = 1; sv::u64 seen = 0;
         for (auto& e : evs) {

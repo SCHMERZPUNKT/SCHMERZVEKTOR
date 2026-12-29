@@ -6,7 +6,8 @@ version label. To release: bump the version, move the Unreleased entries under i
 
 ## Unreleased
 
-(nothing yet)
+- Renamed from SCHMERZVECTOR to SCHMERZVEKTOR: the plugin, its bundle and codes (hosts see a new plugin; projects made with the old one will not find it), the
+  data folder `~/.local/share/SCHMERZVEKTOR`, the settings folder, the `SCHMERZVEKTOR_ROOTFS` and `SCHMERZVEKTOR_LATENCY` variables, and the repository.
 
 ## 0.1.0
 

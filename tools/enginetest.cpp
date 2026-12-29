@@ -32,8 +32,8 @@ int main(int argc, char** argv) {
     const char* home = std::getenv("HOME");
     sv::Engine::Config cfg;
     cfg.rootfs = argv[1];
-    cfg.runroot = std::string(home) + "/.local/share/SCHMERZVECTOR/run-engine";
-    ::mkdir((std::string(home) + "/.local/share/SCHMERZVECTOR").c_str(), 0755);
+    cfg.runroot = std::string(home) + "/.local/share/SCHMERZVEKTOR/run-engine";
+    ::mkdir((std::string(home) + "/.local/share/SCHMERZVEKTOR").c_str(), 0755);
     auto env = [](const char* k, double d) { const char* v = std::getenv(k); return v ? std::atof(v) : d; };
     const double seconds = env("ET_SECONDS", 10);
     const int block = static_cast<int>(env("ET_BLOCK", 512));
@@ -149,8 +149,8 @@ int main(int argc, char** argv) {
             if (engine.frame(px, w, h, seen)) {
                 std::vector<unsigned char> rgba(px.size() * 4);
                 for (size_t i = 0; i < px.size(); ++i) { rgba[4 * i] = px[i] >> 16; rgba[4 * i + 1] = px[i] >> 8; rgba[4 * i + 2] = px[i]; rgba[4 * i + 3] = 255; }
-                const std::string path = std::string(home) + "/.local/share/SCHMERZVECTOR/shots/engine.png";
-                ::mkdir((std::string(home) + "/.local/share/SCHMERZVECTOR/shots").c_str(), 0755);
+                const std::string path = std::string(home) + "/.local/share/SCHMERZVEKTOR/shots/engine.png";
+                ::mkdir((std::string(home) + "/.local/share/SCHMERZVEKTOR/shots").c_str(), 0755);
                 stbi_write_png(path.c_str(), w, h, 4, rgba.data(), w * 4);
                 std::printf("saved %s\n", path.c_str());
             }

@@ -1,11 +1,11 @@
 #!/bin/sh
 # Unpacks the root filesystem of the firmware image you supply into a directory OUTSIDE this repository.
-#   scripts/extract-rootfs.sh path/to/image.img [dest]        dest defaults to ~/.local/share/SCHMERZVECTOR/rootfs
+#   scripts/extract-rootfs.sh path/to/image.img [dest]        dest defaults to ~/.local/share/SCHMERZVEKTOR/rootfs
 # Read-only on the image. Needs Docker (an Alpine container reads the ext4 partition; macOS cannot).
 # The image is never copied into the repo and nothing is extracted into it.
 set -eu
 IMG=${1:?usage: extract-rootfs.sh image.img [dest]}
-DEST=${2:-$HOME/.local/share/SCHMERZVECTOR/rootfs}
+DEST=${2:-$HOME/.local/share/SCHMERZVEKTOR/rootfs}
 [ -f "$IMG" ] || { echo "no such image: $IMG" >&2; exit 1; }
 if [ -d "$DEST" ] && [ -n "$(ls -A "$DEST" 2>/dev/null)" ]; then echo "$DEST is not empty; remove it first" >&2; exit 1; fi
 case "$(cd "$(dirname "$DEST")" 2>/dev/null && pwd)/" in "$(cd "$(dirname "$0")/.." && pwd)"/*) echo "refusing to extract inside the repository" >&2; exit 1;; esac

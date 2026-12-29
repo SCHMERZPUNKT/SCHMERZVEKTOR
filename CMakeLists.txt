@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(schmerzvector VERSION 0.1.0 LANGUAGES C CXX)  # the one place the version is set: bundle, top bar and changelog follow it
+project(schmerzvektor VERSION 0.1.0 LANGUAGES C CXX)  # the one place the version is set: bundle, top bar and changelog follow it
 
 # generated/BuildInfo.h: the version and the git description of the build (tag, commits since, hash, -dirty).
 set(SV_BUILD_INFO ${CMAKE_BINARY_DIR}/generated/BuildInfo.h)
@@ -43,11 +43,11 @@ target_include_directories(enginetest PRIVATE external/stb)
 # The plugin (VST3, AU, standalone). Needs JUCE, fetched by scripts/fetch-deps.sh.
 if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
     add_subdirectory(external/JUCE EXCLUDE_FROM_ALL)
-    juce_add_plugin(SCHMERZVECTOR
-        PRODUCT_NAME "SCHMERZVECTOR"
+    juce_add_plugin(SCHMERZVEKTOR
+        PRODUCT_NAME "SCHMERZVEKTOR"
         COMPANY_NAME "SCHMERZPUNKT"
         PLUGIN_MANUFACTURER_CODE Schm
-        PLUGIN_CODE Scvc
+        PLUGIN_CODE Scvk
         FORMATS VST3 AU Standalone
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
@@ -56,12 +56,12 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
         COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(SCHMERZVECTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
-    target_include_directories(SCHMERZVECTOR PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)
-    add_dependencies(SCHMERZVECTOR SvBuildInfo)
-    target_compile_definitions(SCHMERZVECTOR PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-    target_link_libraries(SCHMERZVECTOR PRIVATE sv_core juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
-    target_compile_options(SCHMERZVECTOR PRIVATE -Wall -Wextra)
+    target_sources(SCHMERZVEKTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
+    target_include_directories(SCHMERZVEKTOR PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)
+    add_dependencies(SCHMERZVEKTOR SvBuildInfo)
+    target_compile_definitions(SCHMERZVEKTOR PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(SCHMERZVEKTOR PRIVATE sv_core juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+    target_compile_options(SCHMERZVEKTOR PRIVATE -Wall -Wextra)
 
     # Headless host that loads the built VST3 (tools/plugintest.cpp).
     juce_add_console_app(plugintest PRODUCT_NAME "plugintest")
@@ -74,6 +74,6 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
     target_sources(uisnapshot PRIVATE tools/uisnapshot.cpp plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
     target_include_directories(uisnapshot PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)
     add_dependencies(uisnapshot SvBuildInfo)
-    target_compile_definitions(uisnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="SCHMERZVECTOR" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_compile_definitions(uisnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="SCHMERZVEKTOR" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(uisnapshot PRIVATE sv_core juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_basics juce::juce_recommended_config_flags)
 endif()
