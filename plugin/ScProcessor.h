@@ -14,7 +14,7 @@
 // The plugin: the emulated instrument (sv::Engine) as a synth. Host MIDI goes to the instrument's external MIDI input, its
 // 48 kHz stereo output is resampled to the host rate, and its touchscreen is the editor. The engine renders a little ahead
 // of the host (the plugin's latency, chosen in the editor, reported to the host).
-// The instrument's knobs that answer to MIDI controllers on its external input, found by probing (docs/findings-controls.md).
+// The instrument's knobs that answer to MIDI controllers on its external input, found by probing (the project notes).
 // The value is the raw controller value (0 to 127); the instrument shows about value x 100 / 127.
 struct CcControl { int cc; const char* name; int initial; };
 inline constexpr std::array<CcControl, 10> kCcControls = {{
@@ -41,7 +41,7 @@ public:
     double getTailLengthSeconds() const override { return 0.0; }
     // The preset library (factory presets from the instrument's own folder, the library folder, added sources) as the host's programs.
     // Every preset, the factory ones too, is loaded through one scratch slot (Engine::storePreset), so the plugin always knows which one is
-    // loaded; the instrument's own preset page is blocked for that reason. See docs/findings-presets.md.
+    // loaded; the instrument's own preset page is blocked for that reason. See the project notes.
     int getNumPrograms() override;
     int getCurrentProgram() override { return juce::jmax(0, selected_.load()); }
     void setCurrentProgram(int index) override;

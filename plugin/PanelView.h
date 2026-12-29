@@ -10,7 +10,7 @@ class ScProcessor;
 
 // The instrument's front panel, laid out like the hardware and drawn here: encoders, switches, buttons and LEDs. Coordinates
 // are in design units (the panel is kWidth x kHeight); the editor scales the whole thing. What each control sends and what the
-// LEDs mean is in docs/findings-front-panel.md.
+// LEDs mean is in the project notes.
 class PanelView : public juce::Component {
 public:
     static constexpr int kWidth = 1543, kHeight = 940;

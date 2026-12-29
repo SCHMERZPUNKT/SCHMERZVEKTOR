@@ -63,7 +63,7 @@ public:
     // so the result does not depend on how far the render thread happens to be ahead or on the host's block size.
     void sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead = 0);
 
-    // The front panel (encoders, switches, buttons, LEDs) over the instrument's panel input and output, see docs/findings-front-panel.md.
+    // The front panel (encoders, switches, buttons, LEDs) over the instrument's panel input and output, see the project notes.
     void panelEncoder(int encoder, int delta);       // encoder 1..31: a relative move in units of 1/85.33 of the knob's range
     void panelSwitch(int controller, int value);     // switches 64..70 (positions 0..2), buttons 71..74 (1 pressed, 0 released)
     int panelLed(int controller) const { return controller >= 0 && controller < 128 ? led_[controller].load() : -1; }  // -1: nothing sent yet

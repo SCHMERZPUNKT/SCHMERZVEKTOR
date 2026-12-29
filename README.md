@@ -5,22 +5,23 @@
 *The editor, with the instrument's own screen left blank here.*
 
 A personal, educational project: run a hybrid hardware synthesiser's own firmware (a 32-bit ARM Linux userland) under
-emulation and put it in a plugin. Not for sale, distribution or commercial use. The repository is private.
+emulation and put it in a plugin. Free software under the [GNU AGPL v3](LICENSE); see [License](#license). It is not
+affiliated with or endorsed by any hardware maker.
 
-No firmware, image, binary or asset from the manufacturer is included or ever committed. You supply the firmware image
-the manufacturer publishes; the project only reads it, and unpacks it to a directory outside this repository
-(`~/.local/share/SCHMERZVEKTOR/`). The manufacturer's name, logo and branding are not used in the plugin or its UI.
+No firmware, image, binary or asset from the manufacturer is included or has ever been committed. You supply the firmware
+image yourself, from the one the manufacturer publishes, and you are responsible for having the right to use it; the project
+only reads it, and unpacks it to a directory outside this repository (`~/.local/share/SCHMERZVEKTOR/`). The manufacturer's
+name, logo and branding are not used in the plugin or its UI, and the panel artwork here is drawn for this project.
 
 ## Status: a working plugin, tested headlessly only
 
-Nothing has been run in a DAW. What has been run, and what was found, is in the findings under `docs/`:
+Nothing has been run in a DAW. What has been run, and what was found:
 
 - The instrument's own Linux userland runs under Dynarmic (ARMv8 AArch32 with NEON) with a Linux syscall layer written
-  here (`src/userland.cpp`); [boot trace](docs/findings-boot-trace.md).
+  here (`src/userland.cpp`).
 - Its audio, graphics, image and font libraries are replaced by small generated libraries whose calls the host implements
-  (`stubs/guestlibs.s`, `src/jack_hle.cpp`, `src/sdl_hle.cpp`); [audio](docs/findings-audio.md), [screen and touch](docs/findings-screen-touch.md).
-- `sv::Engine` wraps it for a plugin; [engine](docs/findings-engine.md). The JUCE plugin is in `plugin/`; [plugin](docs/findings-plugin.md),
-  [what can be controlled](docs/findings-controls.md).
+  (`stubs/guestlibs.s`, `src/jack_hle.cpp`, `src/sdl_hle.cpp`).
+- `sv::Engine` wraps it for a plugin. The JUCE plugin is in `plugin/`.
 - A rendered note is bit-identical from run to run and with either graphics layer; the pitch is right; presets load by touch.
 - Speed, one Apple-silicon Mac under heavy load: the audio path needs about 2.2 ms per 2.67 ms of audio and a look-ahead buffer
   (21 to 171 ms, default 43 ms) absorbs the stalls; underruns still happened in some runs at the shorter settings.
@@ -35,15 +36,15 @@ with its 800x480 touchscreen in the middle (the mouse is a finger) and a piano u
 filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen once with the editor's `folder` button (default
 `~/.local/share/SCHMERZVEKTOR/rootfs`, or `$SCHMERZVEKTOR_ROOTFS`). Nothing of the manufacturer's is inside the plugin.
 
-- Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host. A "direct" choice renders nothing ahead: zero latency and the host's CPU meter then shows the load, but no safety buffer. The status line shows the instrument's own load. Bounce, freeze and export are repeatable and independent of the host's block size ([docs/findings-load-and-bounce.md](docs/findings-load-and-bounce.md)).
+- Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host. A "direct" choice renders nothing ahead: zero latency and the host's CPU meter then shows the load, but no safety buffer. The status line shows the instrument's own load. Bounce, freeze and export are repeatable and independent of the host's block size.
 - Start-up takes about 2 s (the instrument boots, then plays a chord to itself to warm up).
-- Presets: a library browser (LIBRARY pill in the top bar) with the instrument's 150 factory presets, your own and any folders you add; search, favourites, import of preset files or the instrument's USB backup zip. Every preset loads through one scratch slot, so the plugin always knows which is loaded, and the instrument's own preset page is blocked. The library is also the host's program list, and the chosen preset is saved with the project. Saving sounds is not possible. See [docs/findings-presets.md](docs/findings-presets.md).
+- Presets: a library browser (LIBRARY pill in the top bar) with the instrument's 150 factory presets, your own and any folders you add; search, favourites, import of preset files or the instrument's USB backup zip. Every preset loads through one scratch slot, so the plugin always knows which is loaded, and the instrument's own preset page is blocked. The library is also the host's program list, and the chosen preset is saved with the project. Saving sounds is not possible. See.
 - State: the files the instrument keeps under its `/tmp` (its settings and the presets saved in it) are saved with the project.
   Unsaved changes to the current sound are only in its memory and are **not** saved: store them as a preset on the instrument.
 - What you can do from the plugin: play it (MIDI, the piano); use its front panel, laid out like the hardware (25 encoders, 7
   switches, 4 buttons and the LEDs: drag a knob up or down, click a switch, press a button); use its touchscreen (presets, the orbit
   pad, selectors); and automate ten knobs as host parameters. The panel's layout was taken from a photo of the hardware, with controls
-  drawn here. See [docs/findings-front-panel.md](docs/findings-front-panel.md) and [docs/findings-controls.md](docs/findings-controls.md).
+  drawn here. See and.
 - Not done: MIDI clock from the host transport, MPE
   testing, front-panel (hardware controller) input.
 
@@ -69,3 +70,10 @@ runs the guest's own graphics libraries instead of ours.
 writable `/tmp` and `/run` live in `~/.local/share/SCHMERZVEKTOR/run`.
 
 The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`; the bundle, the top bar (`vX.Y.Z`; hover it for the exact build, `git describe`) and the changelog follow it. To release: bump it, move the changelog's Unreleased entries under it, commit, tag `vX.Y.Z`. See [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+SCHMERZVEKTOR is licensed under the [GNU Affero General Public License v3.0](LICENSE), which is also what JUCE is used under here.
+Other code it builds with keeps its own licence: [Dynarmic](https://github.com/azahar-emu/dynarmic) (0BSD) and its bundled libraries,
+and the stb headers (public domain). They are fetched by `scripts/fetch-deps.sh`, not stored in this repository. The firmware you
+supply is not covered by this licence and is not part of this repository.
