@@ -149,6 +149,15 @@ bool ScProcessor::browserVisible() const {
     auto& self = const_cast<ScProcessor&>(*this);
     return self.settings_.getUserSettings()->getBoolValue("browserVisible", true);
 }
+bool ScProcessor::keyboardVisible() const {
+    if (const char* forced = std::getenv("SCHMERZVEKTOR_KEYBOARD")) return std::atoi(forced) != 0;  // for tests: not saved
+    auto& self = const_cast<ScProcessor&>(*this);
+    return self.settings_.getUserSettings()->getBoolValue("keyboardVisible", true);
+}
+void ScProcessor::setKeyboardVisible(bool visible) {
+    settings_.getUserSettings()->setValue("keyboardVisible", visible);
+    settings_.saveIfNeeded();
+}
 void ScProcessor::setBrowserVisible(bool visible) {
     settings_.getUserSettings()->setValue("browserVisible", visible);
     settings_.saveIfNeeded();
@@ -158,6 +167,24 @@ void ScProcessor::parameterValueChanged(int index, float) {
     // `index` counts all parameters: the output gain is first, then the controls
     const int i = index - 1;
     if (!restoringState_ && i >= 0 && static_cast<std::size_t>(i) < ccDirty_.size()) ccDirty_[static_cast<std::size_t>(i)] = true;
+}
+
+// The instrument keeps its tempo mode (standalone, send, receive = 0, 1, 2) in its settings file and reads it at start-up. A
+// partial file makes it misbehave, so a missing one is written whole, with the instrument's own default values.
+void ScProcessor::setTempoFollowsMidiClock() {
+    const juce::File file = runroot_.getChildFile("tmp/vector/presets/settings");
+    juce::String text = file.existsAsFile() ? file.loadFileAsString() : juce::String(
+        "arpInputMidiChannel=0.000000\narpOutputMidiChannel=1.000000\ncornerSelectHold=0.000000\ndefaultBPM=120.000000\n"
+        "defaultPresetCategory=0.000000\ndefaultPresetIndex=1.000000\nenableMPE=0.000000\nencoderSpeed=1.000000\nfixedVelocity=0.000000\n"
+        "forwardMidiNotes=0.000000\nhideMidiPopup=0.000000\ninputMidiChannel=0.000000\nmidiThroughActive=0.000000\nmodulatorsDivision=1.000000\n"
+        "outputArpNotes=1.000000\noutputMidiChannel=1.000000\npitchBendSemitones=2.000000\nscreenBrightness=10.000000\ntempoSync=0.000000\ntuning=0.000000\n");
+    juce::StringArray lines = juce::StringArray::fromLines(text);
+    lines.removeEmptyStrings();  // a blank line at the end stops the instrument reading its settings
+    bool found = false;
+    for (auto& line : lines) if (line.startsWith("tempoSync=")) { line = "tempoSync=2.000000"; found = true; }
+    if (!found) lines.add("tempoSync=2.000000");
+    file.getParentDirectory().createDirectory();
+    file.replaceWithText(lines.joinIntoString("\n") + "\n", false, false, "\n");  // the instrument reads LF only
 }
 
 void ScProcessor::startEngine() {
@@ -170,6 +197,7 @@ void ScProcessor::startEngine() {
     engine_.stop();
     if (!rootfs().getChildFile("root").isDirectory()) return;  // nothing to run yet: the status line says so
     resendAll_ = true;
+    setTempoFollowsMidiClock();
     engine_.start(std::move(config));
     std::string text;
     { const std::lock_guard lk(presetMutex_); text = selectedText_; }
@@ -182,7 +210,7 @@ void ScProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
     const auto capacity = static_cast<std::size_t>(std::ceil(4 * samplesPerBlock * ratio_) + 64);
     for (auto& fifo : fifo_) fifo.assign(capacity, 0.0f);
     scratchRight_.assign(capacity, 0.0f);
-    fifoCount_ = 0;
+    fifoCount_ = 0; nextTick_ = 0;
     gapAverage_ = 1e9; calls_ = 0; lastCall_ = {}; looksOffline_ = false; skipped_ = 0; holdFrames_ = 0;
     discardLeft_.assign(4096, 0.0f); discardRight_.assign(4096, 0.0f);
     bool first;
@@ -259,7 +287,20 @@ void ScProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffe
     for (const auto metadata : midi) {
         const juce::MidiMessage message = metadata.getMessage();
         const auto size = static_cast<std::size_t>(message.getRawDataSize());
+        if (message.isMidiClock()) continue;  // the host's tempo is sent below; a second clock would double it
         if (size <= 3) engine_.sendMidi(message.getRawData(), size, metadata.samplePosition * ratio_ - fifoCount_);
+    }
+    {  // MIDI clock (24 per quarter note) from the host's tempo; the instrument is set to follow it (see startEngine)
+        double bpm = 120;  // shortcut: no host tempo (standalone, some hosts) means 120, the instrument's own default; no Start/Stop sent
+        if (auto* head = getPlayHead()) if (const auto position = head->getPosition()) if (const auto host = position->getBpm(); host && *host > 0) bpm = *host;
+        const double perTick = getSampleRate() * 60.0 / (bpm * 24.0);
+        const bool running = engine_.state() == sv::Engine::State::Running;  // ticks queued while it boots would arrive as one burst
+        double at = nextTick_;
+        for (; at < frames; at += perTick) {
+            const std::uint8_t tick = 0xF8;
+            if (running) engine_.sendMidi(&tick, 1, at * ratio_ - fifoCount_);
+        }
+        nextTick_ = at - frames;
     }
 
     const auto read = [&](float* l, float* r, std::size_t n) {

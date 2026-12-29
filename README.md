@@ -26,7 +26,7 @@ Nothing has been run in a DAW. What has been run, and what was found:
 - Speed, one Apple-silicon Mac under heavy load: the audio path needs about 2.2 ms per 2.67 ms of audio and a look-ahead buffer
   (21 to 171 ms, default 43 ms) absorbs the stalls; underruns still happened in some runs at the shorter settings.
 
-Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the host MIDI clock, MIDI output, host MIDI clock, several instances. The NEON check covers
+Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the host tempo in a real DAW, MIDI output, several instances. The NEON check covers
 translation only; the output was never compared with a real device.
 
 ## The plugin
@@ -45,7 +45,7 @@ filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen onc
   switches, 4 buttons and the LEDs: drag a knob up or down, click a switch, press a button); use its touchscreen (presets, the orbit
   pad, selectors); and automate ten knobs as host parameters. The panel's layout was taken from a photo of the hardware, with controls
   drawn here. See and.
-- Not done: MIDI clock from the host transport, MPE
+- Tempo: the instrument is set to follow MIDI clock and the plugin sends it from the host's tempo (120 when the host gives none). Start/Stop are not sent, and Tap on the panel has no effect. Not done: MPE
   testing, front-panel (hardware controller) input.
 
 ## Build and run

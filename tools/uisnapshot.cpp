@@ -11,11 +11,21 @@
 #include "ScEditor.h"
 #include "ScProcessor.h"
 
+namespace {
+struct FixedTempo : juce::AudioPlayHead {  // SV_TEST_BPM=150: a host that reports this tempo
+    double bpm = 120;
+    juce::Optional<PositionInfo> getPosition() const override { PositionInfo p; p.setBpm(bpm); return p; }
+};
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: uisnapshot <out.png> [seconds] [x,y]\n"); return 2; }
     juce::ScopedJuceInitialiser_GUI juce;
     ScProcessor processor;
     processor.setPlayConfigDetails(0, 2, 48000, 512);
+    FixedTempo tempo;
+    if (const char* bpm = std::getenv("SV_TEST_BPM")) { tempo.bpm = std::atof(bpm); processor.setPlayHead(&tempo); }
+    long blocks = 0;
     processor.prepareToPlay(48000, 512);
     std::unique_ptr<juce::AudioProcessorEditor> editor(processor.createEditor());
     editor->setVisible(true);
@@ -33,6 +43,7 @@ int main(int argc, char** argv) {
     while ((juce::Time::getMillisecondCounterHiRes() - start) / 1000.0 < seconds) {
         juce::MessageManager::getInstance()->runDispatchLoopUntil(10);
         processor.processBlock(audio, midi);  // keeps the output ring drained, as a host would
+        ++blocks;
         const double t = (juce::Time::getMillisecondCounterHiRes() - start) / 1000.0;
         // The tap goes through the editor's own mouse handlers, with JUCE mouse events made by hand.
         const auto event = [&](juce::Point<float> p, bool dragged) {
@@ -64,6 +75,7 @@ int main(int argc, char** argv) {
         processor.engine().readParam(13, after);
         std::printf("drag of %d at (%d,%d): control %s, attack %.4f -> %.4f\n", dragDy, dragX, dragY, target ? typeid(*target).name() : "none", before, after);
     }
+    if (std::getenv("SV_TEST_BPM")) std::printf("tap LED messages %u in %.1f s of audio: %.1f beats at %.0f BPM\n", processor.engine().panelLedCount(74), blocks * 512 / 48000.0, blocks * 512 / 48000.0 * tempo.bpm / 60, tempo.bpm);
     std::printf("status: %s\n", processor.statusText().toRawUTF8());
     const juce::Image image = editor->createComponentSnapshot(editor->getLocalBounds());
     juce::File file(argv[1]);

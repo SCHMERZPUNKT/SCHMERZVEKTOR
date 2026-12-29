@@ -3,7 +3,7 @@
 //   ET_FILL=1024    frames rendered ahead      ET_NOTE=60,64    notes: on at 1 s, off at 70% of the run
 //   ET_WAV=file     write the output           ET_OFFLINE=1     read as fast as the engine can render
 //   ET_RESTARTS=3   start and stop that many times first (lifecycle test; each waits for the instrument to run)
-//   ET_SHOT=2       save the screen as PNG at that second       ET_TOUCH="3:680,337:0.4"  as in svtrace
+//   ET_CLOCK=140    send MIDI clock at that tempo   ET_SHOT=2       save the screen as PNG at that second       ET_TOUCH="3:680,337:0.4"  as in svtrace
 #include <mach/mach.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
     while (engine.state() == sv::Engine::State::Starting && since(t0) < 60) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     if (engine.state() != sv::Engine::State::Running) { std::printf("did not start: %s\n", engine.status().c_str()); return 1; }
     std::printf("running %.2f s after start\n", since(t0));
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the ring fill
+    std::this_thread::sleep_for(std::chrono::milliseconds(static_cast<int>(env("ET_SETTLE", 300))));  // let the ring fill
 
     if (const char* pc = std::getenv("ET_PC"); pc || std::getenv("ET_LIB")) {  // program change on the external input, then the values of a few knobs
         std::vector<float> a(512), b(512);
@@ -155,11 +155,18 @@ int main(int argc, char** argv) {
     double peak = 0, callTotal = 0, callWorst = 0; long calls = 0, callLate = 0;
     sv::u64 seen = 0;
     int shot = 0, touched = 0;
+    const double clockBpm = env("ET_CLOCK", 0);  // ET_CLOCK=140: send MIDI clock at that tempo (ET_CLOCK_START=1 also sends Start)
+    double nextTick = 0;
     const auto run0 = clk::now();
     for (long pos = 0; pos < total; pos += block) {
         const double tsec = static_cast<double>(pos) / sv::Engine::kSampleRate;
         if (!notes.empty() && tsec >= 1.0 && pos - block < static_cast<long>(sv::Engine::kSampleRate)) for (int n : notes) { const std::uint8_t m[3] = {0x90, static_cast<std::uint8_t>(n), 100}; engine.sendMidi(m, 3, 0); }
         if (!notes.empty() && tsec >= seconds * 0.7 && tsec - block / 48000.0 < seconds * 0.7) for (int n : notes) { const std::uint8_t m[3] = {0x80, static_cast<std::uint8_t>(n), 0}; engine.sendMidi(m, 3, 0); }
+        if (clockBpm > 0) {  // MIDI clock, 24 per quarter note, placed at their frame inside the block
+            if (std::getenv("ET_CLOCK_START") && pos == 0) { const std::uint8_t st = 0xFA; engine.sendMidi(&st, 1, 0); }
+            const double step = sv::Engine::kSampleRate * 60.0 / (clockBpm * 24.0);
+            for (; nextTick < pos + block; nextTick += step) { const std::uint8_t t = 0xF8; engine.sendMidi(&t, 1, std::max(0.0, nextTick - pos)); }
+        }
         if (const char* tc = std::getenv("ET_TOUCH")) {
             double at, hold; int x, y;
             if (std::sscanf(tc, "%lf:%d,%d:%lf", &at, &x, &y, &hold) == 4) {
@@ -186,6 +193,7 @@ int main(int argc, char** argv) {
         for (int i = 0; i < block; ++i) { wav.push_back(l[i]); wav.push_back(r[i]); peak = std::max<double>(peak, std::fabs(l[i])); }
         if (!offline) std::this_thread::sleep_until(run0 + std::chrono::microseconds(static_cast<long long>((pos + block) * 1e6 / sv::Engine::kSampleRate)));
     }
+    if (clockBpm > 0) std::printf("tap LED (74) messages: %u in %.1f s\n", engine.panelLedCount(74), seconds);
     std::printf("time inside the read call (what a host meter would see): average %.2f ms of %.2f ms (%.0f%%), worst %.2f ms, %ld calls longer than the block\n", callTotal / std::max(1L, calls), 1000.0 * block / sv::Engine::kSampleRate, 100.0 * callTotal / std::max(1L, calls) / (1000.0 * block / sv::Engine::kSampleRate), callWorst, callLate);
     std::printf("%s: %.1f s of audio in %.1f s, block %d, ahead %zu frames: underruns %llu, slow blocks %llu, average %.2f ms, slowest %.1f ms, peak %.4f, footprint %ld MB (peak resident %ld)\n",
                 offline ? "offline" : "real time", seconds, since(run0), block, cfg.targetFill, (unsigned long long)engine.underruns(),

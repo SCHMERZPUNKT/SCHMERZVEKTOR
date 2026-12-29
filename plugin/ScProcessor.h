@@ -56,6 +56,8 @@ public:
     juce::String selectedName() const;
     bool browserVisible() const;
     void setBrowserVisible(bool visible);
+    bool keyboardVisible() const;
+    void setKeyboardVisible(bool visible);
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
 
@@ -117,6 +119,8 @@ private:
     std::array<juce::LagrangeInterpolator, 2> resamplers_;
     std::array<std::vector<float>, 2> fifo_;
     int fifoCount_ = 0;
+    double nextTick_ = 0;                            // host frames until the next MIDI clock tick
+    void setTempoFollowsMidiClock();
     std::vector<float> scratchRight_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ScProcessor)

@@ -120,13 +120,19 @@ ScEditor::ScEditor(ScProcessor& owner)
     library_.setToggleState(owner.browserVisible(), juce::dontSendNotification);
     library_.setTooltip("Show or hide the preset library");
     library_.onClick = [this] { showBrowser(library_.getToggleState(), true); };
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&version_, &status_, &folder_, &latency_, &library_}) bar_.addAndMakeVisible(*c);
+    keys_.draw = [](juce::Graphics& g, juce::Rectangle<float> r, bool over, bool, bool on) { bar::drawPillButton(g, r, "KEYBOARD", bar::font(10.5f, 2, 0.14f), over, on); };
+    keys_.setClickingTogglesState(true);
+    keys_.setToggleState(owner.keyboardVisible(), juce::dontSendNotification);
+    keys_.setTooltip("Show or hide the piano under the panel");
+    keys_.onClick = [this] { showKeyboard(keys_.getToggleState()); };
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&version_, &status_, &folder_, &latency_, &library_, &keys_}) bar_.addAndMakeVisible(*c);
     browser_.setVisible(owner.browserVisible());
+    keyboard_.setVisible(owner.keyboardVisible());
     setResizable(true, true);
     const int w0 = designWidth();
-    setResizeLimits(w0 / 2, kDesignHeight / 2, w0 * 2, kDesignHeight * 2);
-    getConstrainer()->setFixedAspectRatio(static_cast<double>(w0) / kDesignHeight);
-    setSize(w0 * 3 / 4, kDesignHeight * 3 / 4);
+    setResizeLimits(w0 / 2, designHeight() / 2, w0 * 2, designHeight() * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(w0) / designHeight());
+    setSize(w0 * 3 / 4, designHeight() * 3 / 4);
     owner.engine().setScreenVisible(true);
     startTimerHz(30);
 }
@@ -143,24 +149,38 @@ void ScEditor::showBrowser(bool visible, bool resizeWindow) {
     browser_.setVisible(visible);
     processor_.setBrowserVisible(visible);
     const int w = designWidth();
-    setResizeLimits(w / 2, kDesignHeight / 2, w * 2, kDesignHeight * 2);
-    getConstrainer()->setFixedAspectRatio(static_cast<double>(w) / kDesignHeight);
-    if (resizeWindow) setSize(juce::roundToInt(w * scale), juce::roundToInt(kDesignHeight * scale));
+    setResizeLimits(w / 2, designHeight() / 2, w * 2, designHeight() * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(w) / designHeight());
+    if (resizeWindow) setSize(juce::roundToInt(w * scale), juce::roundToInt(designHeight() * scale));
     else resized();
+}
+
+// Shows or hides the piano; the window grows or shrinks by its height and keeps its scale.
+void ScEditor::showKeyboard(bool visible) {
+    if (keyboard_.isVisible() == visible) return;
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(designWidth());
+    keyboard_.setVisible(visible);
+    processor_.setKeyboardVisible(visible);
+    const int w = designWidth();
+    setResizeLimits(w / 2, designHeight() / 2, w * 2, designHeight() * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(w) / designHeight());
+    setSize(juce::roundToInt(w * scale), juce::roundToInt(designHeight() * scale));
 }
 
 void ScEditor::paint(juce::Graphics& g) { g.fillAll(juce::Colour(0xff14161c)); }
 
 void ScEditor::resized() {
     const int w = designWidth(), dx = browser_.isVisible() ? kBrowserWidth : 0;
-    root_.setBounds(0, 0, w, kDesignHeight);
+    root_.setBounds(0, 0, w, designHeight());
     root_.setTransform(juce::AffineTransform::scale(static_cast<float>(getWidth()) / w));
     bar_.setBounds(0, 0, w, kBarHeight);
-    browser_.setBounds(0, kBarHeight, kBrowserWidth, kDesignHeight - kBarHeight);
+    browser_.setBounds(0, kBarHeight, kBrowserWidth, designHeight() - kBarHeight);
     auto row = bar_.getLocalBounds().reduced(8, 4);
     const auto pillWidth = [](const char* text) { return juce::roundToInt(bar::textWidth(bar::font(10.5f, 2, 0.14f), text)) + 24; };
     row.removeFromLeft(190 + 14 + 6);
     library_.setBounds(row.removeFromLeft(pillWidth("LIBRARY") + 7 + 22 + 7 - 12));
+    row.removeFromLeft(6);
+    keys_.setBounds(row.removeFromLeft(pillWidth("KEYBOARD")));
     row.removeFromLeft(10);
     folder_.setBounds(row.removeFromRight(pillWidth("FOLDER")));
     row.removeFromRight(6);

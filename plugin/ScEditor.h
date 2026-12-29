@@ -59,9 +59,11 @@ private:
     // The piano under the panel: a fixed share of the panel's width tall, as in the other SCHMERZPUNKT plugin (112 / 1740).
     static constexpr int kBarHeight = 30, kKeyboardHeight = static_cast<int>(PanelView::kWidth * 112.0 / 1740.0 + 0.5);
     static constexpr int kBrowserWidth = 270;  // the preset library on the left, when it is shown
-    static constexpr int kMainWidth = PanelView::kWidth, kDesignHeight = kBarHeight + PanelView::kHeight + kKeyboardHeight;
+    static constexpr int kMainWidth = PanelView::kWidth;
+    int designHeight() const { return kBarHeight + PanelView::kHeight + (keyboard_.isVisible() ? kKeyboardHeight : 0); }
     int designWidth() const { return kMainWidth + (browser_.isVisible() ? kBrowserWidth : 0); }
     void showBrowser(bool visible, bool resizeWindow);
+    void showKeyboard(bool visible);
     void timerCallback() override;
     void chooseFolder();
     void showLatencyMenu();
@@ -72,7 +74,7 @@ private:
     juce::Component root_;
     Bar bar_;
     juce::Label status_, version_;
-    bar::Button folder_{"folder"}, latency_{"latency"}, library_{"library"};
+    bar::Button folder_{"folder"}, latency_{"latency"}, library_{"library"}, keys_{"keys"};
     LibraryBrowser browser_;
     std::unique_ptr<juce::FileChooser> chooser_;
     PanelView panel_;
