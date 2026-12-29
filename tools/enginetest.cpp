@@ -13,6 +13,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 #include "engine.h"
@@ -61,12 +63,21 @@ int main(int argc, char** argv) {
     std::printf("running %.2f s after start\n", since(t0));
     std::this_thread::sleep_for(std::chrono::milliseconds(300));  // let the ring fill
 
-    if (const char* pc = std::getenv("ET_PC")) {  // program change on the external input, then the values of a few knobs
+    if (const char* pc = std::getenv("ET_PC"); pc || std::getenv("ET_LIB")) {  // program change on the external input, then the values of a few knobs
         std::vector<float> a(512), b(512);
         auto pump = [&](int ms) { for (int t = 0; t < ms; t += 10) { engine.readAudio(a.data(), b.data(), 512); std::this_thread::sleep_for(std::chrono::microseconds(10667)); } };
         auto show = [&](const char* when) { float v[4] = {-1, -1, -1, -1}; const int ccs[4] = {13, 14, 15, 49}; for (int i = 0; i < 4; ++i) engine.readParam(ccs[i], v[i]);
             std::printf("%s: attack %.3f decay %.3f sustain %.3f master %.3f\n", when, v[0], v[1], v[2], v[3]); };
         pump(300); show("before");
+        if (const char* taps = std::getenv("ET_TAPS")) {  // "748,410;748,448;560,30": taps on the touchscreen before the program change
+            for (const char* c = taps; *c;) {
+                int x = 0, y = 0;
+                if (std::sscanf(c, "%d,%d", &x, &y) == 2) { engine.touchDown(0, 1, x, y); pump(150); engine.touchUp(0); pump(700); }
+                while (*c && *c != ';') ++c; if (*c) ++c;
+            }
+            show("after the taps");
+        }
+        if (const char* lsb = std::getenv("ET_BANK_LSB")) { const std::uint8_t m[3] = {0xB0, 32, static_cast<std::uint8_t>(std::atoi(lsb))}; engine.sendMidi(m, 3, 0); pump(300); }
         if (const char* bank = std::getenv("ET_BANK")) { const std::uint8_t m[3] = {0xB0, 0, static_cast<std::uint8_t>(std::atoi(bank))}; engine.sendMidi(m, 3, 0); pump(300); }
         if (std::getenv("ET_PC_TIMING")) {  // how long until the knob values change after a program change (wall clock, audio being read in real time)
             for (int n : {5, 40, 100, 149 % 50}) {
@@ -79,7 +90,19 @@ int main(int argc, char** argv) {
                 pump(500);
             }
         }
-        for (const char* c = pc; *c;) { const std::uint8_t m[2] = {0xC0, static_cast<std::uint8_t>(std::atoi(c))}; engine.sendMidi(m, 2, 0); pump(1500); char b2[32]; std::snprintf(b2, sizeof b2, "program change %d", m[1]); show(b2); while (*c && *c != ',') ++c; if (*c) ++c; }
+        if (const char* second = std::getenv("ET_SCRATCH2")) {  // library presets: stored, then selected; twice, with another file the second time
+            auto text = [](const char* f) { std::ifstream in(f); return std::string(std::istreambuf_iterator<char>(in), {}); };
+            const std::uint8_t bank[3] = {0xB0, 0, 2};
+            engine.storePreset(text(std::getenv("ET_SCRATCH"))); engine.selectStoredPreset(); pump(1000); show("library preset 1");
+            engine.storePreset(text(second)); engine.selectStoredPreset(); pump(1000); show("library preset 2");
+            const std::uint8_t other[2] = {0xC0, 48};
+            engine.sendMidi(bank, 3, 0); engine.sendMidi(other, 2, 0); pump(1000); show("program 48 (a different number)");
+        }
+        if (const char* lib = std::getenv("ET_LIB")) {  // load a preset file through the library route (stored, then selected)
+            std::ifstream in(lib); const std::string t((std::istreambuf_iterator<char>(in)), {});
+            engine.storePreset(t); engine.selectStoredPreset(); pump(1500); show("library route");
+        }
+        for (const char* c = pc ? pc : ""; *c;) { const std::uint8_t m[2] = {0xC0, static_cast<std::uint8_t>(std::atoi(c))}; engine.sendMidi(m, 2, 0); pump(1500); char b2[32]; std::snprintf(b2, sizeof b2, "program change %d", m[1]); show(b2); while (*c && *c != ',') ++c; if (*c) ++c; }
     }
     if (std::getenv("ET_PANEL")) {  // the front panel: moves, switches, LED echoes, values read back
         auto show = [&](const char* what) {

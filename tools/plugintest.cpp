@@ -136,24 +136,25 @@ int main(int argc, char** argv) {
         {
             auto plugin = load(formats, argv[1]);
             if (!plugin) return 1;
-            std::printf("programs: %d; #1 \"%s\", #6 \"%s\", #41 \"%s\", #150 \"%s\"\n", plugin->getNumPrograms(), plugin->getProgramName(0).toRawUTF8(),
-                        plugin->getProgramName(5).toRawUTF8(), plugin->getProgramName(40).toRawUTF8(), plugin->getProgramName(149).toRawUTF8());
+            std::printf("programs: %d; #1 \"%s\", #6 \"%s\", #41 \"%s\", #150 \"%s\", #151 \"%s\"\n", plugin->getNumPrograms(), plugin->getProgramName(0).toRawUTF8(),
+                        plugin->getProgramName(5).toRawUTF8(), plugin->getProgramName(40).toRawUTF8(), plugin->getProgramName(149).toRawUTF8(), plugin->getProgramName(150).toRawUTF8());
         }
         juce::MemoryBlock saved;
-        const auto a = bounce(formats, argv[1], 512, 2000, 3.0, true);                                                   // the default preset
-        const auto b = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });   // preset 41 chosen from the host
-        const auto c = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(149); });  // preset 150: the last bank
+        const auto a = bounce(formats, argv[1], 512, 48000, 4.0, true);                                                   // the default preset
+        const auto b = bounce(formats, argv[1], 512, 48000, 4.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });   // preset 41 chosen from the host
+        const auto c = bounce(formats, argv[1], 512, 48000, 4.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(149); });  // preset 150: the last bank
         {
             auto plugin = load(formats, argv[1]);
             plugin->setCurrentProgram(40);
             plugin->getStateInformation(saved);
         }
-        const auto d = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize())); });
+        const auto d = bounce(formats, argv[1], 512, 48000, 4.0, true, [&](juce::AudioPluginInstance& p) { p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize())); });
+        const auto e = bounce(formats, argv[1], 512, 48000, 4.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(150); });  // the first user preset, if there is one
         auto rms = [](const juce::AudioBuffer<float>& x) { double sum = 0; for (int i = 0; i < x.getNumSamples(); ++i) sum += x.getSample(0, i) * x.getSample(0, i); return std::sqrt(sum / x.getNumSamples()); };
         auto same = [](const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y) { for (int i = 0; i < std::min(x.getNumSamples(), y.getNumSamples()); ++i) if (x.getSample(0, i) != y.getSample(0, i)) return false; return true; };
-        std::printf("default %.4f rms | program 41 %.4f | program 150 %.4f | state with program 41 restored %.4f\n", rms(a), rms(b), rms(c), rms(d));
+        std::printf("default %.4f rms | program 41 %.4f | program 150 %.4f | state with program 41 restored %.4f | program 151 (a user preset) %.4f\n", rms(a), rms(b), rms(c), rms(d), rms(e));
         std::printf("program 41 differs from default: %s; program 150 differs from 41: %s; restored state is bit-identical to choosing 41: %s\n", same(a, b) ? "NO" : "yes", same(b, c) ? "NO" : "yes", same(b, d) ? "yes" : "NO");
-        { const auto b2 = bounce(formats, argv[1], 512, 2000, 3.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });
+        { const auto b2 = bounce(formats, argv[1], 512, 48000, 4.0, true, [&](juce::AudioPluginInstance& p) { p.setCurrentProgram(40); });
           int first = -1; double worst = 0; for (int i = 0; i < std::min(b.getNumSamples(), b2.getNumSamples()); ++i) { const double e = std::abs(b.getSample(0, i) - b2.getSample(0, i)); if (e > 0 && first < 0) first = i; worst = std::max(worst, e); }
           std::printf("choosing 41 twice in two fresh instances: first differing sample %d, largest difference %.6g\n", first, worst); }
         { int first = -1; double worst = 0; for (int i = 0; i < std::min(b.getNumSamples(), d.getNumSamples()); ++i) { const double e = std::abs(b.getSample(0, i) - d.getSample(0, i)); if (e > 0 && first < 0) first = i; worst = std::max(worst, e); }

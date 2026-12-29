@@ -1,35 +1,120 @@
 #include "PanelView.h"
 
 #include <cmath>
+#include <iterator>
 
 #include "ScProcessor.h"
+#include "SvArt.h"
 
+// The artwork is our own (plugin/art): a rendered chassis and sprite sheets for the controls, drawn at twice the design size. Coordinates
+// below are design units, copied from the design canvas.
 namespace {
-// Panel coordinates: x - 190, y - 65 relative to a 1920x1080 picture of the hardware that was used only as a layout reference.
-constexpr int ox = -190, oy = -65;
-const juce::Colour kPanel(0xff2a3a5c), kPanelDark(0xff1e2b47), kInk(0xffd9deea), kKnob(0xff17181c), kKnobRim(0xff3a3d46), kLedOff(0xff4a4630), kLedOn(0xffffc94a);
-
-// An encoder: dragging up or down (or the wheel) sends relative moves; the ring shows the instrument's own value when it can be read.
-// `controller` is the external controller number whose parameter this encoder moves on the main screen (-1: not readable).
+const juce::Colour kInk(0xffe6e9ef), kLedOn(0xffffc94a);
 constexpr float kPixelsPerUnit = 2.2f;  // drag distance for one encoder unit (a full turn is about 85 units)
+
+juce::Image load(const char* data, int size) { return juce::ImageCache::getFromMemory(data, size); }
+
+// Draws cell (col, row) of a sprite sheet whose cells are cw x ch design units (the sheet has twice the pixels).
+void cell(juce::Graphics& g, const juce::Image& sheet, int col, int row, int cw, int ch) {
+    g.drawImage(sheet, 0, 0, cw, ch, col * cw * 2, row * ch * 2, cw * 2, ch * 2);
+}
+
+void centredLines(juce::Graphics& g, const juce::String& text, int cx, int top, int width, int lineHeight) {
+    const auto lines = juce::StringArray::fromLines(text);
+    for (int i = 0; i < lines.size(); ++i) g.drawText(lines[i], cx - width / 2, top + i * lineHeight, width, lineHeight, juce::Justification::centred);
+}
+
+struct KnobSpec { const char* label; int x, y; int cc; bool pointer; };
+// cc: the external controller whose parameter this encoder moves on the main screen, for reading the value back (-1: none).
+// The five at y = 720 drive sets of bars on the screen, so no single pointer position is right for them.
+const KnobSpec kKnobs[] = {
+    {"Attack", 80, 155, 13, true}, {"Decay", 213, 155, 14, true}, {"Sustain", 80, 290, 15, true}, {"Release", 213, 290, 50, true},
+    {"Suborbit Size\nDetune", 213, 440, 2, true}, {"Suborbit Speed\nGlide", 213, 575, 47, true},
+    {"Vibrato Speed", 80, 725, 51, true}, {"Vibrato Depth", 213, 725, 18, true}, {"Tremolo Speed", 80, 855, 19, true}, {"Tremolo Depth", 213, 855, 20, true},
+    {"Overtone Gen 1\nDrive Amount", 432, 720, -1, false}, {"Overtone Gen 2\nDrive Colour", 598, 720, -1, false}, {"Overtone Blend\nReverb Size", 767, 720, -1, false},
+    {"Filter Cutoff\nReverb Colour", 935, 720, -1, false}, {"Filter Resonance\nMaster Resonance", 1102, 720, -1, false},
+    {"Delay Time", 432, 855, 26, true}, {"Delay Feedback", 598, 855, 27, true}, {"Chorus Speed", 767, 855, 28, true}, {"Chorus Depth", 935, 855, 29, true}, {"Chorus Colour", 1102, 855, 30, true},
+    {"Reverb", 1323, 155, 10, true}, {"Master", 1455, 155, 49, true}, {"Chorus", 1323, 290, 11, true}, {"Delay", 1455, 290, 12, true}, {"Note Length", 1323, 435, 31, true}};
+struct SwitchSpec { const char* label; int cc, n, x, y; };
+const SwitchSpec kSwitches[] = {{"Control", 64, 3, 87, 572}, {"Feed Direction", 65, 3, 1451, 572}, {"Active", 66, 2, 1317, 570}, {"Orbiter", 67, 2, 1358, 718},
+                                {"Vibrato and\nTremolo", 68, 2, 1451, 718}, {"Delay", 69, 2, 1358, 852}, {"Chorus", 70, 2, 1451, 852}};
+struct ButtonSpec { const char* label; int cc, x, y; };
+const ButtonSpec kButtons[] = {{"Corner Select", 71, 87, 437}, {"Feed", 72, 1453, 435}, {"Focus", 73, 1263, 718}, {"Tap", 74, 1263, 852}};
+struct Led { int x, y; int cc; int on; bool blink = false; };  // lit when the instrument's echo for `cc` equals `on` (blink: flashes on each message)
+const Led kLeds[] = {{128, 545, 64, 0}, {128, 572, 64, 1}, {128, 599, 64, 2}, {1492, 545, 65, 0}, {1492, 572, 65, 1}, {1492, 599, 65, 2},
+                     {1358, 571, 66, 1}, {1398, 718, 67, 1}, {1492, 718, 68, 1}, {1398, 852, 69, 1}, {1492, 852, 70, 1}, {1304, 718, 73, 1}, {1304, 852, 74, 1, true}};
 }  // namespace
 
-struct PanelView::Knob : juce::Component {
-    Knob(ScProcessor& p, int encoder, juce::String text, int readCc) : proc(p), enc(encoder), label(std::move(text)), cc(readCc) { setRepaintsOnMouseActivity(true); }
+// The chassis and the logo: static, cached.
+struct PanelView::Backdrop : juce::Component {
+    Backdrop() : plate(load(SvArt::plate_png, SvArt::plate_pngSize)) {
+        setInterceptsMouseClicks(false, false);
+        setBufferedToImage(true);
+        if (auto xml = juce::XmlDocument::parse(juce::String::fromUTF8(SvArt::lockup_svg, SvArt::lockup_svgSize))) logo = juce::Drawable::createFromSVG(*xml);
+    }
     void paint(juce::Graphics& g) override {
-        const auto b = getLocalBounds().toFloat().reduced(2.0f);
-        const auto c = b.getCentre();
-        const float r = b.getWidth() * 0.5f;
-        g.setColour(juce::Colours::black.withAlpha(0.45f));
-        g.fillEllipse(c.x - r + 2, c.y - r + 4, 2 * r, 2 * r);
-        g.setGradientFill(juce::ColourGradient(kKnobRim, c.x, c.y - r, kKnob, c.x, c.y + r, false));
-        g.fillEllipse(c.x - r, c.y - r, 2 * r, 2 * r);
-        g.setColour(kKnob);
-        g.fillEllipse(c.x - r * 0.82f, c.y - r * 0.82f, r * 1.64f, r * 1.64f);
-        const float a0 = juce::MathConstants<float>::pi * 0.75f, a1 = juce::MathConstants<float>::pi * 2.25f;  // lower left, over the top, to lower right
-        const float angle = a0 + (a1 - a0) * juce::jlimit(0.0f, 1.0f, value);
-        g.setColour(isMouseOverOrDragging() ? juce::Colours::white : kInk);
-        g.drawLine(c.x, c.y, c.x + std::cos(angle) * r * 0.78f, c.y + std::sin(angle) * r * 0.78f, 3.0f);
+        g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+        g.drawImage(plate, 0, 30, kWidth, kHeight, 0, 0, plate.getWidth(), plate.getHeight());
+        if (logo) logo->drawWithin(g, juce::Rectangle<float>(498, 62, 542, 59), juce::RectanglePlacement::centred, 1.0f);
+    }
+    juce::Image plate;
+    std::unique_ptr<juce::Drawable> logo;
+};
+
+// Printed labels and section titles: above the controls' soft shadows so they stay readable; static, cached.
+struct PanelView::Labels : juce::Component {
+    Labels() { setInterceptsMouseClicks(false, false); setBufferedToImage(true); }
+    void paint(juce::Graphics& g) override {
+        const auto font = [](float size) { return juce::Font(juce::FontOptions("Helvetica Neue", size, juce::Font::plain)); };
+        g.setColour(kInk);
+        g.setFont(font(15));
+        for (const auto& k : kKnobs) centredLines(g, k.label, k.x, k.y + 46, 170, 18);
+        for (const auto& s : kSwitches) centredLines(g, s.label, s.x, s.y + 44, 170, 18);
+        for (const auto& b : kButtons) centredLines(g, b.label, b.x, b.y + 45, 170, 18);
+        g.setFont(font(12));
+        struct P { const char* t; int x, y; };
+        for (const auto& p : {P{"Upper", 47, 549}, P{"Auto", 45, 576}, P{"Lower", 48, 602}, P{"Arp", 1408, 550}, P{"Both", 1411, 576}, P{"Delay", 1413, 602}})
+            g.drawText(p.t, p.x - 28, p.y - 8, 56, 16, juce::Justification::centred);
+        // section titles with a rule on each side
+        g.setFont(font(17));
+        const auto section = [&](const char* t, float cx, float cy, float half) {
+            juce::GlyphArrangement ga;
+            ga.addLineOfText(g.getCurrentFont(), t, 0.0f, 0.0f);
+            const float w = ga.getBoundingBox(0, -1, true).getWidth();
+            g.setColour(kInk);
+            g.drawText(t, juce::Rectangle<float>(cx - w / 2 - 4, cy - 11, w + 8, 22), juce::Justification::centred);
+            g.setColour(kInk.withAlpha(0.5f));
+            g.fillRect(cx - half, cy - 0.5f, half - w / 2 - 10, 1.0f);
+            g.fillRect(cx + w / 2 + 10, cy - 0.5f, half - w / 2 - 10, 1.0f);
+        };
+        section("Envelope", 154, 103, 120); section("Mixer", 1387, 102, 120); section("Input", 87, 383, 45); section("Mod", 221, 383, 45);
+        section("Arpeggiator", 1387, 383, 120); section("Sync", 1387, 662, 120);
+        g.setColour(kInk.withAlpha(0.5f));
+        g.fillRect(357, 808, 828, 1);
+    }
+};
+
+// An encoder: dragging up or down (or the wheel) sends relative moves; the pointer shows the instrument's own value when it can be read.
+struct PanelView::Knob : juce::Component {
+    Knob(ScProcessor& p, int encoder, const KnobSpec& s, const juce::Image& sprites) : proc(p), enc(encoder), spec(s), sheet(sprites) {
+        setBounds(s.x - 60, s.y - 52, 120, 136);
+        // The sprites were rendered from one camera above (771.5, 690), so each knob has its own angle and its cap sits a little off its centre.
+        const float lift = 25.5f / (2300.0f - 25.5f);
+        capX = 60 + (s.x - 771.5f) * lift;
+        capY = 52 + (s.y - 690.0f) * lift;
+    }
+    bool hitTest(int x, int y) override { return std::hypot(x - 60.0f, y - 52.0f) < 48.0f; }
+    void paint(juce::Graphics& g) override {
+        const float rot = -135.0f + 270.0f * juce::jlimit(0.0f, 1.0f, value);
+        const int frame = static_cast<int>(std::lround(std::fmod(std::fmod(rot, 20.0f) + 20.0f, 20.0f) / (20.0f / 6.0f))) % 6;  // the knurling repeats every 20 degrees
+        cell(g, sheet, frame, enc - 1, 120, 136);
+        if (!spec.pointer) return;
+        g.addTransform(juce::AffineTransform::rotation(juce::degreesToRadians(rot), capX, capY));
+        const juce::Rectangle<float> line(capX - 1.5f, capY - 27.0f, 3.0f, 15.0f);
+        g.setColour(juce::Colours::black.withAlpha(0.5f));
+        g.fillRoundedRectangle(line.expanded(0.8f), 2.3f);
+        g.setColour(kInk.withAlpha(0.9f));
+        g.fillRoundedRectangle(line, 1.5f);
     }
     void mouseDown(const juce::MouseEvent&) override { carry = 0; sent = 0; }
     void mouseDrag(const juce::MouseEvent& e) override {
@@ -44,174 +129,106 @@ struct PanelView::Knob : juce::Component {
     }
     void move(int units) {
         proc.engine().panelEncoder(enc, units);
-        if (cc < 0) value = juce::jlimit(0.0f, 1.0f, value + units * 0.01171875f);  // no readback: follow our own moves
+        value = juce::jlimit(0.0f, 1.0f, value + units * 0.01171875f);  // follow our own moves until the instrument's value is read back
+        repaint();
     }
     void refresh() {
         float v;
-        if (cc >= 0 && proc.engine().readParam(cc, v) && std::abs(v - value) > 1e-4f) { value = v; repaint(); }
-        else if (cc < 0) repaint();
+        if (spec.cc >= 0 && proc.engine().readParam(spec.cc, v) && std::abs(v - value) > 1e-4f) { value = v; repaint(); }
     }
     ScProcessor& proc;
-    int enc; juce::String label; int cc;
-    float value = 0.5f, carry = 0;
+    int enc; const KnobSpec& spec; const juce::Image& sheet;
+    float value = 0.5f, carry = 0, capX = 60, capY = 52;
     int sent = 0;
 };
 
-// A toggle with two or three positions and its LEDs. The state comes back from the instrument as an echo on the same controller.
+// A toggle with two or three positions. The state comes back from the instrument as an echo on the same controller.
 struct PanelView::Switch : juce::Component {
-    Switch(ScProcessor& p, int controller, int positions) : proc(p), cc(controller), n(positions) {}
+    Switch(ScProcessor& p, int row, const SwitchSpec& s, const juce::Image& sprites) : proc(p), index(row), cc(s.cc), n(s.n), sheet(sprites) { setBounds(s.x - 36, s.y - 40, 72, 96); }
     void paint(juce::Graphics& g) override {
-        const auto b = getLocalBounds().toFloat();
-        g.setColour(kKnob);
-        g.fillRoundedRectangle(b.reduced(b.getWidth() * 0.3f, 2.0f), 6.0f);
-        const float y = n == 3 ? b.getHeight() * (0.2f + 0.3f * std::max(0, state)) : b.getHeight() * (state == 1 ? 0.25f : 0.75f);
-        g.setColour(state < 0 ? kKnobRim : kInk);
-        g.fillEllipse(b.getCentreX() - 11, y - 11, 22, 22);
+        // columns: up, middle, down; a two-position switch uses up and down. Before the first echo: middle / down.
+        const int col = n == 3 ? (state < 0 ? 1 : state) : (state == 1 ? 0 : 2);
+        cell(g, sheet, col, index, 72, 96);
     }
-    void mouseDown(const juce::MouseEvent& e) override {
-        const int pos = n == 3 ? juce::jlimit(0, 2, static_cast<int>(e.y * 3.0f / getHeight())) : (e.y < getHeight() / 2 ? 1 : 0);
-        state = pos;
-        proc.engine().panelSwitch(cc, pos);
-        repaint();
+    // A flick or drag steps the lever one position per 14 px; a click without a drag jumps to the clicked third (or half).
+    void mouseDown(const juce::MouseEvent&) override { startPos = state >= 0 ? state : (n == 3 ? 1 : 0); }
+    void mouseDrag(const juce::MouseEvent& e) override {
+        const int steps = static_cast<int>(std::lround(-e.getDistanceFromDragStartY() / 14.0f));  // up is positive
+        set(n == 3 ? juce::jlimit(0, 2, startPos - steps) : (steps > 0 ? 1 : steps < 0 ? 0 : startPos));
     }
+    void mouseUp(const juce::MouseEvent& e) override {
+        if (e.getDistanceFromDragStart() > 4) return;
+        set(n == 3 ? juce::jlimit(0, 2, static_cast<int>(e.y * 3.0f / getHeight())) : (e.y < getHeight() / 2 ? 1 : 0));
+    }
+    void set(int pos) { if (pos == state) return; state = pos; proc.engine().panelSwitch(cc, pos); repaint(); }
     void refresh() { const int s = proc.engine().panelLed(cc); if (s >= 0 && s != state) { state = s; repaint(); } }
-    ScProcessor& proc; int cc, n, state = -1;
+    ScProcessor& proc; int index, cc, n, state = -1, startPos = 0; const juce::Image& sheet;
 };
 
 struct PanelView::Button : juce::Component {
-    Button(ScProcessor& p, int controller) : proc(p), cc(controller) {}
-    void paint(juce::Graphics& g) override {
-        const auto b = getLocalBounds().toFloat().reduced(3.0f);
-        g.setColour(kKnobRim); g.fillRoundedRectangle(b, 7.0f);
-        g.setColour(down ? kKnobRim.brighter(0.2f) : kKnob); g.fillRoundedRectangle(b.reduced(4.0f), 5.0f);
-    }
+    Button(ScProcessor& p, int row, const ButtonSpec& s, const juce::Image& sprites) : proc(p), index(row), cc(s.cc), sheet(sprites) { setBounds(s.x - 40, s.y - 40, 80, 80); }
+    void paint(juce::Graphics& g) override { cell(g, sheet, down ? 1 : 0, index, 80, 80); }
     void mouseDown(const juce::MouseEvent&) override { down = true; proc.engine().panelSwitch(cc, 1); repaint(); }
     void mouseUp(const juce::MouseEvent&) override { down = false; proc.engine().panelSwitch(cc, 0); repaint(); }
-    ScProcessor& proc; int cc; bool down = false;
+    ScProcessor& proc; int index, cc; bool down = false; const juce::Image& sheet;
 };
 
-namespace {
-struct Led { int x, y; int cc; int on; bool blink = false; };  // lit when the instrument's echo for `cc` equals `on` (blink: flashes on each message)
-}
-
-struct LedLayer : juce::Component {
-    LedLayer(ScProcessor& p, std::vector<Led> l) : proc(p), leds(std::move(l)), counts(leds.size(), 0), flashUntil(leds.size(), 0) { setInterceptsMouseClicks(false, false); }
+// All the LEDs and the light a lit one spills on the panel; only the one that changed is repainted.
+struct PanelView::LedLayer : juce::Component {
+    LedLayer(ScProcessor& p, const juce::Image& sprites) : proc(p), sheet(sprites) { setInterceptsMouseClicks(false, false); }
+    bool lit(size_t i, std::uint32_t now) const {
+        const auto& l = kLeds[i];
+        return l.blink ? now < flashUntil[i] : proc.engine().panelLed(l.cc) == l.on;
+    }
     void paint(juce::Graphics& g) override {
         const auto now = juce::Time::getMillisecondCounter();
-        for (size_t i = 0; i < leds.size(); ++i) {
-            const auto& l = leds[i];
-            const bool lit = l.blink ? now < flashUntil[i] : proc.engine().panelLed(l.cc) == l.on;
-            g.setColour(lit ? kLedOn : kLedOff);
-            g.fillEllipse(static_cast<float>(l.x - 7), static_cast<float>(l.y - 7), 14.0f, 14.0f);
-            g.setColour(juce::Colours::black.withAlpha(0.5f));
-            g.drawEllipse(static_cast<float>(l.x - 7), static_cast<float>(l.y - 7), 14.0f, 14.0f, 1.5f);
+        for (size_t i = 0; i < std::size(kLeds); ++i) {
+            const auto& l = kLeds[i];
+            const bool on = lit(i, now);
+            if (on) {
+                const juce::Point<float> c(static_cast<float>(l.x), static_cast<float>(l.y));
+                g.setGradientFill(juce::ColourGradient(kLedOn.withAlpha(0.5f), c, kLedOn.withAlpha(0.0f), c.translated(30.8f, 0), true));
+                g.fillEllipse(c.x - 32, c.y - 32, 64, 64);
+            }
+            const juce::Graphics::ScopedSaveState save(g);
+            g.setOrigin(l.x - 13, l.y - 13);
+            cell(g, sheet, on ? 1 : 0, static_cast<int>(i), 26, 26);
         }
     }
     void refresh() {
         const auto now = juce::Time::getMillisecondCounter();
-        bool changed = false;
-        for (size_t i = 0; i < leds.size(); ++i) {
-            if (leds[i].blink) {
-                const auto n = proc.engine().panelLedCount(leds[i].cc);
-                if (n != counts[i]) { counts[i] = n; flashUntil[i] = now + 120; changed = true; }
-                else if (flashUntil[i] && now >= flashUntil[i]) { flashUntil[i] = 0; changed = true; }
+        for (size_t i = 0; i < std::size(kLeds); ++i) {
+            if (kLeds[i].blink) {
+                const auto n = proc.engine().panelLedCount(kLeds[i].cc);
+                if (n != counts[i]) { counts[i] = n; flashUntil[i] = now + 120; }
             }
-            const int s = proc.engine().panelLed(leds[i].cc);
-            if (s != last[leds[i].cc & 127]) { last[leds[i].cc & 127] = s; changed = true; }
+            const bool on = lit(i, now);
+            if (on != shown[i]) { shown[i] = on; repaint(kLeds[i].x - 32, kLeds[i].y - 32, 64, 64); }
         }
-        if (changed) repaint();
     }
-    ScProcessor& proc; std::vector<Led> leds; std::vector<std::uint32_t> counts, flashUntil; std::array<int, 128> last{};
+    ScProcessor& proc; const juce::Image& sheet;
+    std::array<std::uint32_t, std::size(kLeds)> counts{}, flashUntil{};
+    std::array<bool, std::size(kLeds)> shown{};
 };
 
-PanelView::PanelView(ScProcessor& owner) : processor_(owner) {
-    struct K { int enc; const char* label; int x, y; int cc; };
-    // cc: the external controller whose parameter this encoder moves on the main screen, for reading the value back (-1: none)
-    static const K knobs[] = {
-        {1, "Attack", 270, 190, 13}, {2, "Decay", 403, 190, 14}, {3, "Sustain", 270, 325, 15}, {4, "Release", 403, 325, 50},
-        {5, "Suborbit Size\nDetune", 403, 475, -1}, {6, "Suborbit Speed\nGlide", 403, 610, -1},
-        {7, "Vibrato Speed", 270, 760, 51}, {8, "Vibrato Depth", 403, 760, 18}, {9, "Tremolo Speed", 270, 890, 19}, {10, "Tremolo Depth", 403, 890, 20},
-        {11, "Overtone Gen 1\nDrive Amount", 622, 755, -1}, {12, "Overtone Gen 2\nDrive Colour", 788, 755, -1}, {13, "Overtone Blend\nReverb Size", 957, 755, -1},
-        {14, "Filter Cutoff\nReverb Colour", 1125, 755, -1}, {15, "Filter Resonance\nMaster Resonance", 1292, 755, -1},
-        {16, "Delay Time", 622, 890, 26}, {17, "Delay Feedback", 788, 890, 27}, {18, "Chorus Speed", 957, 890, 28}, {19, "Chorus Depth", 1125, 890, 29}, {20, "Chorus Colour", 1292, 890, 30},
-        {21, "Reverb", 1513, 190, 10}, {22, "Master", 1645, 190, 49}, {23, "Chorus", 1513, 325, 11}, {24, "Delay", 1645, 325, 12}, {25, "Note Length", 1513, 470, 31}};
-    for (const auto& k : knobs) {
-        auto knob = std::make_unique<Knob>(processor_, k.enc, k.label, k.cc);
-        knob->setBounds(k.x + ox - 40, k.y + oy + 30 - 40, 80, 80);
-        addAndMakeVisible(*knob);
-        controls_.push_back(std::move(knob));
-    }
-    struct S { int cc, n; int x, y; };
-    static const S switches[] = {{64, 3, 277, 607}, {65, 3, 1641, 607}, {66, 2, 1507, 605}, {67, 2, 1548, 753}, {68, 2, 1641, 753}, {69, 2, 1548, 887}, {70, 2, 1641, 887}};
-    for (const auto& s : switches) {
-        auto sw = std::make_unique<Switch>(processor_, s.cc, s.n);
-        sw->setBounds(s.x + ox - 24, s.y + oy + 30 - 40, 48, 80);
-        addAndMakeVisible(*sw);
-        controls_.push_back(std::move(sw));
-    }
-    struct B { int cc, x, y; };
-    static const B buttons[] = {{71, 277, 472}, {72, 1643, 470}, {73, 1453, 753}, {74, 1453, 887}};
-    for (const auto& b : buttons) {
-        auto bt = std::make_unique<Button>(processor_, b.cc);
-        bt->setBounds(b.x + ox - 36, b.y + oy + 30 - 36, 72, 72);
-        addAndMakeVisible(*bt);
-        controls_.push_back(std::move(bt));
-    }
-    std::vector<Led> leds = {{318, 580, 64, 0}, {318, 607, 64, 1}, {318, 634, 64, 2}, {1682, 580, 65, 0}, {1682, 607, 65, 1}, {1682, 634, 65, 2},
-                             {1548, 606, 66, 1}, {1588, 753, 67, 1}, {1682, 753, 68, 1}, {1588, 887, 69, 1}, {1682, 887, 70, 1},
-                             {1494, 753, 73, 1}, {1494, 887, 74, 1, true}};
-    for (auto& l : leds) { l.x += ox; l.y += oy + 30; }
-    auto layer = std::make_unique<LedLayer>(processor_, std::move(leds));
-    layer->setBounds(0, 0, kWidth, kHeight + 30);
-    addAndMakeVisible(*layer);
-    controls_.push_back(std::move(layer));
+PanelView::PanelView(ScProcessor& owner)
+    : processor_(owner), knobs_(load(SvArt::knobs_png, SvArt::knobs_pngSize)), switches_(load(SvArt::switches_png, SvArt::switches_pngSize)),
+      buttons_(load(SvArt::buttons_png, SvArt::buttons_pngSize)), leds_(load(SvArt::leds_png, SvArt::leds_pngSize)) {
+    const auto add = [this](std::unique_ptr<juce::Component> c) { addAndMakeVisible(*c); controls_.push_back(std::move(c)); };
+    add(std::make_unique<Backdrop>());
+    int enc = 1;
+    for (const auto& k : kKnobs) { add(std::make_unique<Knob>(processor_, enc, k, knobs_)); ++enc; }
+    int row = 0;
+    for (const auto& s : kSwitches) add(std::make_unique<Switch>(processor_, row++, s, switches_));
+    row = 0;
+    for (const auto& b : kButtons) add(std::make_unique<Button>(processor_, row++, b, buttons_));
+    add(std::make_unique<LedLayer>(processor_, leds_));
+    add(std::make_unique<Labels>());
+    for (auto& c : controls_) if (dynamic_cast<Knob*>(c.get()) == nullptr && dynamic_cast<Switch*>(c.get()) == nullptr && dynamic_cast<Button*>(c.get()) == nullptr) c->setBounds(0, 0, kWidth, kHeight + 30);
     setSize(kWidth, kHeight + 30);
 }
 
 PanelView::~PanelView() = default;
-
-void PanelView::paint(juce::Graphics& g) {
-    const auto area = getLocalBounds().withTrimmedTop(30).toFloat();
-    g.setGradientFill(juce::ColourGradient(kPanel.brighter(0.08f), 0, 30, kPanelDark, 0, static_cast<float>(kHeight + 30), false));
-    g.fillRoundedRectangle(area, 10.0f);
-    g.setColour(juce::Colours::black.withAlpha(0.6f));
-    g.drawRoundedRectangle(area.reduced(1.0f), 10.0f, 2.0f);
-    // the screen's bezel
-    g.setColour(juce::Colours::black);
-    g.fillRoundedRectangle(juce::Rectangle<float>(525 + ox, 187 + oy + 30, 868, 501), 8.0f);
-    g.setColour(kInk);
-    g.setFont(juce::FontOptions(15.0f));
-    const auto label = [&](float x, float y, const juce::String& text, float w = 190.0f) {
-        g.drawFittedText(text, juce::Rectangle<int>(static_cast<int>(x + ox - w / 2), static_cast<int>(y + oy + 30 - 14), static_cast<int>(w), 36), juce::Justification::centredTop, 2);
-    };
-    struct L { const char* t; int x, y; };
-    static const L labels[] = {
-        {"Attack", 278, 252}, {"Decay", 411, 252}, {"Sustain", 278, 385}, {"Release", 410, 385}, {"Suborbit Size\nDetune", 411, 535}, {"Suborbit Speed\nGlide", 411, 668},
-        {"Vibrato Speed", 279, 809}, {"Vibrato Depth", 411, 809}, {"Tremolo Speed", 279, 941}, {"Tremolo Depth", 411, 941},
-        {"Overtone Gen 1\nDrive Amount", 629, 815}, {"Overtone Gen 2\nDrive Colour", 794, 815}, {"Overtone Blend\nReverb Size", 960, 815}, {"Filter Cutoff\nReverb Colour", 1127, 815},
-        {"Filter Resonance\nMaster Resonance", 1292, 815}, {"Delay Time", 629, 942}, {"Delay Feedback", 794, 942}, {"Chorus Speed", 960, 942}, {"Chorus Depth", 1126, 942}, {"Chorus Colour", 1292, 942},
-        {"Reverb", 1511, 252}, {"Master", 1645, 252}, {"Chorus", 1511, 385}, {"Delay", 1645, 385}, {"Note Length", 1511, 533}, {"Feed", 1644, 533},
-        {"Corner Select", 278, 531}, {"Control", 279, 664}, {"Active", 1511, 665}, {"Feed Direction", 1644, 665},
-        {"Focus", 1455, 811}, {"Orbiter", 1549, 811}, {"Vibrato and\nTremolo", 1642, 811}, {"Tap", 1455, 943}, {"Delay", 1549, 943}, {"Chorus", 1642, 943}};
-    for (const auto& l : labels) label(static_cast<float>(l.x), static_cast<float>(l.y), l.t, 170.0f);
-    g.setFont(juce::FontOptions(12.0f));
-    for (const auto& l : std::initializer_list<L>{{"Upper", 237, 584}, {"Auto", 235, 611}, {"Lower", 238, 637}, {"Arp", 1598, 585}, {"Both", 1601, 611}, {"Delay", 1603, 637}})
-        g.drawText(l.t, juce::Rectangle<int>(l.x + ox - 28, l.y + oy + 30 - 8, 56, 16), juce::Justification::centred);
-    // section titles with a rule on each side
-    g.setFont(juce::FontOptions(17.0f));
-    const auto section = [&](const char* t, float cx, float y, float half) {
-        const float yy = y + oy + 30, x = cx + ox, w = [&] { juce::GlyphArrangement ga; ga.addLineOfText(g.getCurrentFont(), t, 0.0f, 0.0f); return ga.getBoundingBox(0, -1, true).getWidth(); }();
-        g.drawText(t, juce::Rectangle<float>(x - w / 2 - 4, yy - 11, w + 8, 22), juce::Justification::centred);
-        g.setColour(kInk.withAlpha(0.5f));
-        g.drawLine(x - half, yy, x - w / 2 - 10, yy, 1.0f);
-        g.drawLine(x + w / 2 + 10, yy, x + half, yy, 1.0f);
-        g.setColour(kInk);
-    };
-    section("Envelope", 344, 138, 120); section("Mixer", 1577, 137, 120); section("Input", 277, 418, 45); section("Mod", 411, 418, 45);
-    section("Arpeggiator", 1577, 418, 120); section("Sync", 1577, 697, 120);
-    g.setColour(kInk.withAlpha(0.5f));
-    g.drawLine(547 + ox, 843 + oy + 30, 1375 + ox, 843 + oy + 30, 1.0f);
-}
 
 void PanelView::refresh() {
     for (auto& c : controls_) {

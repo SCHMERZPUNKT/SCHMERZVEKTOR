@@ -119,6 +119,8 @@ public:
     std::vector<std::pair<int, double>> guestCpuSeconds();  // per guest thread: host CPU time used so far
     std::vector<std::pair<int, u64>> guestInstructions();  // per thread (tid, count)
     ~Process() { stop(); joinAll(3000); }
+    // Makes `hostFile` the guest's preset 150 (bank 2, program 49 on its MIDI input): whenever the guest opens that preset it gets this file.
+    void setScratchPreset(const std::string& hostFile) { std::lock_guard lk(scratchMu_); scratchPreset_ = hostFile; }
     void stop();                         // ends the guest from outside (wakes everything it can be blocked in)
     bool joinAll(int timeoutMs);         // joins the guest's threads; false if some would not finish
     int run();                           // returns the guest's exit status; -1 if the emulation itself failed
@@ -218,6 +220,9 @@ private:
         std::vector<Ev> midiIn;
         std::vector<std::pair<size_t, std::vector<u8>>> midiOut;
     } jack_;
+    // A host file served to the guest as its preset number 150, the last factory one, which then cannot be reached: see setScratchPreset().
+    std::mutex scratchMu_;
+    std::string scratchPreset_;
     std::map<std::string, std::string> overlay_;  // leaf name of a guest library -> host path of the generated one replacing it
     Gfx gfx_;
     void touchEvent(int type, int code, int value);

@@ -1,5 +1,9 @@
 # SCHMERZVEKTOR
 
+![The plugin editor](docs/ui.png)
+
+*The editor, with the instrument's own screen left blank here.*
+
 A personal, educational project: run a hybrid hardware synthesiser's own firmware (a 32-bit ARM Linux userland) under
 emulation and put it in a plugin. Not for sale, distribution or commercial use. The repository is private.
 
@@ -33,7 +37,7 @@ filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen onc
 
 - Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host. A "direct" choice renders nothing ahead: zero latency and the host's CPU meter then shows the load, but no safety buffer. The status line shows the instrument's own load. Bounce, freeze and export are repeatable and independent of the host's block size ([docs/findings-load-and-bounce.md](docs/findings-load-and-bounce.md)).
 - Start-up takes about 2 s (the instrument boots, then plays a chord to itself to warm up).
-- Presets: the instrument's 150 presets are the host's program list and a PRESET menu in the top bar ([docs/findings-presets.md](docs/findings-presets.md)); the chosen one is saved with the project. A preset loaded on the instrument's own screen is not known to the plugin.
+- Presets: a library browser (LIBRARY pill in the top bar) with the instrument's 150 factory presets, your own and any folders you add; search, favourites, import of preset files or the instrument's USB backup zip. Every preset loads through one scratch slot, so the plugin always knows which is loaded, and the instrument's own preset page is blocked. The library is also the host's program list, and the chosen preset is saved with the project. Saving sounds is not possible. See [docs/findings-presets.md](docs/findings-presets.md).
 - State: the files the instrument keeps under its `/tmp` (its settings and the presets saved in it) are saved with the project.
   Unsaved changes to the current sound are only in its memory and are **not** saved: store them as a preset on the instrument.
 - What you can do from the plugin: play it (MIDI, the piano); use its front panel, laid out like the hardware (25 encoders, 7

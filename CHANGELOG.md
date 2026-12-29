@@ -6,6 +6,13 @@ version label. To release: bump the version, move the Unreleased entries under i
 
 ## Unreleased
 
+- New front panel from the design canvas: rendered chassis, sprite knobs (own viewing angle and knurl frames per knob), switches, buttons, LEDs with glow, the logo lockup, and a
+  rendered piano with pressed/hover states. Artwork is in `plugin/art` and built into the plugin. Knob pointers follow the instrument's value; the five knobs that drive
+  sets of bars on the screen have none.
+- Preset library: factory presets from the instrument's own folder, a library folder (`~/Documents/SCHMERZVEKTOR`) and added sources, in a browser panel (search, source filter,
+  favourites, import of preset files and the USB backup zip) like the other SCHMERZPUNKT plugin's. All presets load through one scratch slot (the instrument is served the
+  chosen text as its preset 150, selected with bank 2 / program 49); the instrument's own preset page is blocked; host programs and project state follow the library.
+  Replaces the PRESET menu and the bank-select addressing. `docs/findings-presets.md`.
 - Renamed from SCHMERZVECTOR to SCHMERZVEKTOR: the plugin, its bundle and codes (hosts see a new plugin; projects made with the old one will not find it), the
   data folder `~/.local/share/SCHMERZVEKTOR`, the settings folder, the `SCHMERZVEKTOR_ROOTFS` and `SCHMERZVEKTOR_LATENCY` variables, and the repository.
 

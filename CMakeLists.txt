@@ -23,7 +23,7 @@ set(DYNARMIC_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 set(DYNARMIC_USE_BUNDLED_EXTERNALS ON CACHE BOOL "" FORCE)
 add_subdirectory(external/dynarmic EXCLUDE_FROM_ALL)
 
-add_library(sv_core STATIC src/guest_mem.cpp src/userland.cpp src/jack_hle.cpp src/stubs.cpp src/hle_heap.cpp src/sdl_hle.cpp src/engine.cpp)
+add_library(sv_core STATIC src/guest_mem.cpp src/userland.cpp src/jack_hle.cpp src/stubs.cpp src/hle_heap.cpp src/sdl_hle.cpp src/engine.cpp src/preset_library.cpp)
 target_include_directories(sv_core PUBLIC src)
 target_include_directories(sv_core PRIVATE external/stb)
 target_compile_definitions(sv_core PUBLIC SV_VERSION="${PROJECT_VERSION}")
@@ -43,6 +43,8 @@ target_include_directories(enginetest PRIVATE external/stb)
 # The plugin (VST3, AU, standalone). Needs JUCE, fetched by scripts/fetch-deps.sh.
 if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
     add_subdirectory(external/JUCE EXCLUDE_FROM_ALL)
+    juce_add_binary_data(SvArt HEADER_NAME SvArt.h NAMESPACE SvArt SOURCES plugin/art/plate.png plugin/art/keys.png plugin/art/knobs.png
+        plugin/art/switches.png plugin/art/buttons.png plugin/art/leds.png plugin/art/lockup.svg)
     juce_add_plugin(SCHMERZVEKTOR
         PRODUCT_NAME "SCHMERZVEKTOR"
         COMPANY_NAME "SCHMERZPUNKT"
@@ -56,11 +58,11 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
         VST3_CATEGORIES Instrument Synth
         AU_MAIN_TYPE kAudioUnitType_MusicDevice
         COPY_PLUGIN_AFTER_BUILD FALSE)
-    target_sources(SCHMERZVEKTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
+    target_sources(SCHMERZVEKTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp plugin/LibraryBrowser.cpp)
     target_include_directories(SCHMERZVEKTOR PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)
     add_dependencies(SCHMERZVEKTOR SvBuildInfo)
     target_compile_definitions(SCHMERZVEKTOR PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-    target_link_libraries(SCHMERZVEKTOR PRIVATE sv_core juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
+    target_link_libraries(SCHMERZVEKTOR PRIVATE sv_core SvArt juce::juce_audio_utils PUBLIC juce::juce_recommended_config_flags)
     target_compile_options(SCHMERZVEKTOR PRIVATE -Wall -Wextra)
 
     # Headless host that loads the built VST3 (tools/plugintest.cpp).
@@ -71,9 +73,9 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
 
     # Opens the plugin's editor off screen and writes a PNG (tools/uisnapshot.cpp).
     juce_add_console_app(uisnapshot PRODUCT_NAME "uisnapshot")
-    target_sources(uisnapshot PRIVATE tools/uisnapshot.cpp plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp)
+    target_sources(uisnapshot PRIVATE tools/uisnapshot.cpp plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp plugin/LibraryBrowser.cpp)
     target_include_directories(uisnapshot PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)
     add_dependencies(uisnapshot SvBuildInfo)
     target_compile_definitions(uisnapshot PRIVATE JUCE_MODAL_LOOPS_PERMITTED=1 JucePlugin_Name="SCHMERZVEKTOR" JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
-    target_link_libraries(uisnapshot PRIVATE sv_core juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_basics juce::juce_recommended_config_flags)
+    target_link_libraries(uisnapshot PRIVATE sv_core SvArt juce::juce_audio_processors juce::juce_audio_utils juce::juce_gui_basics juce::juce_recommended_config_flags)
 endif()

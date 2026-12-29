@@ -3,6 +3,7 @@
 #include "BuildInfo.h"
 
 #include "ScProcessor.h"
+#include "SvArt.h"
 
 void ScreenView::paint(juce::Graphics& g) {
     g.fillAll(juce::Colours::black);
@@ -37,6 +38,39 @@ void ScreenView::mouseDrag(const juce::MouseEvent& e) {
 }
 void ScreenView::mouseUp(const juce::MouseEvent&) { processor_.engine().touchUp(0); }
 
+PianoView::PianoView(juce::MidiKeyboardState& state)
+    : art_(juce::ImageCache::getFromMemory(SvArt::keys_png, SvArt::keys_pngSize)), keys_(state, juce::MidiKeyboardComponent::horizontalKeyboard) {
+    keys_.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colours::transparentBlack);
+    keys_.setColour(juce::MidiKeyboardComponent::shadowColourId, juce::Colours::transparentBlack);
+    keys_.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colours::transparentBlack);
+    keys_.setScrollButtonsVisible(false);
+    keys_.setKeyPressBaseOctave(4);
+    addAndMakeVisible(keys_);
+}
+
+void PianoView::paint(juce::Graphics& g) {
+    g.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
+    g.drawImage(art_, getLocalBounds().toFloat());
+}
+
+void PianoView::resized() {
+    keys_.setBounds(getLocalBounds().reduced(10, 6));
+    keys_.setKeyWidth(static_cast<float>(keys_.getWidth()) / 75.0f);  // all 75 white keys of the full range fit the width
+}
+
+void PianoView::Keys::drawWhiteNote(int note, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over, juce::Colour, juce::Colour) {
+    if (down || over) { g.setColour((down ? juce::Colour(0xffffc94a) : juce::Colours::white).withAlpha(down ? 0.45f : 0.12f)); g.fillRect(area); }
+    if (note % 12 == 0) {
+        g.setColour(juce::Colour(0xff45464a));
+        g.setFont(juce::Font(juce::FontOptions(9.0f)));
+        g.drawText("C" + juce::String(note / 12 - 2), area.withTrimmedTop(area.getHeight() - 14).withTrimmedLeft(3), juce::Justification::centredLeft);
+    }
+}
+
+void PianoView::Keys::drawBlackNote(int, juce::Graphics& g, juce::Rectangle<float> area, bool down, bool over, juce::Colour) {
+    if (down || over) { g.setColour((down ? juce::Colour(0xffffc94a) : juce::Colours::white).withAlpha(down ? 0.55f : 0.18f)); g.fillRect(area); }
+}
+
 void ScEditor::Bar::paint(juce::Graphics& g) {
     // a faint sheen over near-black, with a shadow line under it
     g.setGradientFill(juce::ColourGradient(juce::Colour(0xff1d1d1f), 0, 0, juce::Colour(0xff161618), 0, static_cast<float>(getHeight()), false));
@@ -49,12 +83,12 @@ void ScEditor::Bar::paint(juce::Graphics& g) {
 }
 
 ScEditor::ScEditor(ScProcessor& owner)
-    : AudioProcessorEditor(&owner), processor_(owner), panel_(owner), screen_(owner),
-      keyboard_(owner.keyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard) {
+    : AudioProcessorEditor(&owner), processor_(owner), browser_(owner), panel_(owner), screen_(owner),
+      keyboard_(owner.keyboardState()) {
     addAndMakeVisible(root_);
+    root_.addAndMakeVisible(browser_);
     root_.addAndMakeVisible(panel_);
     root_.addAndMakeVisible(screen_);  // above the panel's bezel
-    keyboard_.setKeyPressBaseOctave(4);
     root_.addAndMakeVisible(keyboard_);
     root_.addAndMakeVisible(bar_);  // last: on top of the panel, which reaches under the bar
     // The version, dim, at the left of the status; the tooltip has the exact build (git describe).
@@ -78,20 +112,21 @@ ScEditor::ScEditor(ScProcessor& owner)
     latency_.setTooltip("How far the instrument renders ahead of the host. Raise it if the audio crackles. Direct renders inside the host's audio callback "
                         "(no latency, the host's CPU meter shows the load, no safety buffer).");
     latency_.onClick = [this] { showLatencyMenu(); };
-    preset_.draw = [this](juce::Graphics& g, juce::Rectangle<float> r, bool over, bool, bool) {
-        const int n = processor_.getCurrentProgram();
-        auto name = processor_.getProgramName(n);
-        if (name.length() > 22) name = name.substring(0, 21) + "...";
-        bar::drawPillButton(g, r, "Preset " + juce::String(n + 1) + "  " + name, bar::font(12.5f, 0, 0.02f), over, false, juce::Justification::centredLeft, 12);
-        bar::chevron(g, {r.getRight() - 14, r.getCentreY() - 1}, bar::kSoft);
+    library_.draw = [](juce::Graphics& g, juce::Rectangle<float> r, bool over, bool, bool on) {
+        bar::drawPillButton(g, r, "LIBRARY", bar::font(10.5f, 2, 0.14f), over, on, juce::Justification::centredLeft, 7 + 22 + 7);
+        bar::presetMark(g, {r.getX() + 5, r.getCentreY() - 11}, bar::kOrange);
     };
-    preset_.setTooltip("Choose one of the instrument's presets (the host's program list has the same ones). A preset loaded on the instrument's own screen is not shown here.");
-    preset_.onClick = [this] { showPresetMenu(); };
-    for (juce::Component* c : std::initializer_list<juce::Component*>{&version_, &status_, &folder_, &latency_, &preset_}) bar_.addAndMakeVisible(*c);
+    library_.setClickingTogglesState(true);
+    library_.setToggleState(owner.browserVisible(), juce::dontSendNotification);
+    library_.setTooltip("Show or hide the preset library");
+    library_.onClick = [this] { showBrowser(library_.getToggleState(), true); };
+    for (juce::Component* c : std::initializer_list<juce::Component*>{&version_, &status_, &folder_, &latency_, &library_}) bar_.addAndMakeVisible(*c);
+    browser_.setVisible(owner.browserVisible());
     setResizable(true, true);
-    setResizeLimits(kDesignWidth / 2, kDesignHeight / 2, kDesignWidth * 2, kDesignHeight * 2);
-    getConstrainer()->setFixedAspectRatio(static_cast<double>(kDesignWidth) / kDesignHeight);
-    setSize(kDesignWidth * 3 / 4, kDesignHeight * 3 / 4);
+    const int w0 = designWidth();
+    setResizeLimits(w0 / 2, kDesignHeight / 2, w0 * 2, kDesignHeight * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(w0) / kDesignHeight);
+    setSize(w0 * 3 / 4, kDesignHeight * 3 / 4);
     owner.engine().setScreenVisible(true);
     startTimerHz(30);
 }
@@ -101,16 +136,31 @@ ScEditor::~ScEditor() {
     processor_.engine().setScreenVisible(false);
 }
 
+// Shows or hides the library; the window grows or shrinks by its width and keeps its scale.
+void ScEditor::showBrowser(bool visible, bool resizeWindow) {
+    if (browser_.isVisible() == visible) return;
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(designWidth());
+    browser_.setVisible(visible);
+    processor_.setBrowserVisible(visible);
+    const int w = designWidth();
+    setResizeLimits(w / 2, kDesignHeight / 2, w * 2, kDesignHeight * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(w) / kDesignHeight);
+    if (resizeWindow) setSize(juce::roundToInt(w * scale), juce::roundToInt(kDesignHeight * scale));
+    else resized();
+}
+
 void ScEditor::paint(juce::Graphics& g) { g.fillAll(juce::Colour(0xff14161c)); }
 
 void ScEditor::resized() {
-    root_.setBounds(0, 0, kDesignWidth, kDesignHeight);
-    root_.setTransform(juce::AffineTransform::scale(static_cast<float>(getWidth()) / kDesignWidth));
-    bar_.setBounds(0, 0, kDesignWidth, kBarHeight);
+    const int w = designWidth(), dx = browser_.isVisible() ? kBrowserWidth : 0;
+    root_.setBounds(0, 0, w, kDesignHeight);
+    root_.setTransform(juce::AffineTransform::scale(static_cast<float>(getWidth()) / w));
+    bar_.setBounds(0, 0, w, kBarHeight);
+    browser_.setBounds(0, kBarHeight, kBrowserWidth, kDesignHeight - kBarHeight);
     auto row = bar_.getLocalBounds().reduced(8, 4);
     const auto pillWidth = [](const char* text) { return juce::roundToInt(bar::textWidth(bar::font(10.5f, 2, 0.14f), text)) + 24; };
-    row.removeFromLeft(190 + 14);
-    preset_.setBounds(row.removeFromLeft(280));
+    row.removeFromLeft(190 + 14 + 6);
+    library_.setBounds(row.removeFromLeft(pillWidth("LIBRARY") + 7 + 22 + 7 - 12));
     row.removeFromLeft(10);
     folder_.setBounds(row.removeFromRight(pillWidth("FOLDER")));
     row.removeFromRight(6);
@@ -119,10 +169,9 @@ void ScEditor::resized() {
     version_.setBounds(row.removeFromRight(juce::roundToInt(bar::textWidth(bar::font(11, 0, 0.04f), "v00.0.00")) + 12));
     row.removeFromRight(2);
     status_.setBounds(row);
-    panel_.setBounds(0, 0, PanelView::kWidth, PanelView::kHeight + kBarHeight);
-    screen_.setBounds(panel_.screenArea());
-    keyboard_.setBounds(juce::Rectangle<int>(0, kBarHeight + PanelView::kHeight, kDesignWidth, kKeyboardHeight).reduced(10, 6));
-    keyboard_.setKeyWidth(static_cast<float>(keyboard_.getWidth()) / 75.0f);  // all 75 white keys of the full range fit the width
+    panel_.setBounds(dx, 0, PanelView::kWidth, PanelView::kHeight + kBarHeight);
+    screen_.setBounds(panel_.screenArea().translated(dx, 0));
+    keyboard_.setBounds(dx, kBarHeight + PanelView::kHeight, kMainWidth, kKeyboardHeight);
 }
 
 void ScEditor::timerCallback() {
@@ -138,24 +187,6 @@ void ScEditor::chooseFolder() {
     chooser_ = std::make_unique<juce::FileChooser>("Folder with the unpacked instrument filesystem", processor_.rootfs());
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories, [this](const juce::FileChooser& c) {
         if (c.getResult().isDirectory()) processor_.setRootfs(c.getResult());
-    });
-}
-
-void ScEditor::showPresetMenu() {
-    const auto names = processor_.presetNames();
-    juce::PopupMenu menu;
-    for (int bankStart = 0; bankStart < names.size(); bankStart += 50) {
-        juce::PopupMenu bank;
-        for (int i = bankStart; i < std::min(bankStart + 50, names.size()); ++i) bank.addItem(i + 1, juce::String(i + 1) + "  " + names[i], true, i == processor_.getCurrentProgram());
-        menu.addSubMenu(juce::String(bankStart + 1) + " - " + juce::String(std::min(bankStart + 50, names.size())), bank);
-    }
-    if (names.isEmpty()) menu.addItem(1000000, "No presets found in the instrument filesystem", false);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_), [this](int result) {
-        if (result > 0 && result < 1000000) {
-            processor_.setCurrentProgram(result - 1);
-            processor_.updateHostDisplay(juce::AudioProcessor::ChangeDetails().withProgramChanged(true));
-            preset_.repaint();
-        }
     });
 }
 

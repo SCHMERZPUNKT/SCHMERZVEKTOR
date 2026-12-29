@@ -18,6 +18,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <iterator>
@@ -248,6 +249,11 @@ std::string Process::resolve(const std::string& guestIn, int& err, bool write) {
     for (auto& c : parts) g += "/" + c;
     if (g.empty()) g = "/";
     auto under = [&](const char* d) { size_t n = std::strlen(d); return g.compare(0, n, d) == 0 && (g.size() == n || g[n] == '/'); };
+    if (!write && g.size() > 12 && g.compare(g.size() - 12, 12, "/presets/150") == 0) {  // the scratch preset (the last factory one), if one is set
+        std::lock_guard lk(scratchMu_);
+        std::error_code ec;
+        if (!scratchPreset_.empty() && std::filesystem::exists(scratchPreset_, ec)) return scratchPreset_;
+    }
     if (!write && (g.compare(0, 5, "/lib/") == 0 || g.compare(0, 9, "/usr/lib/") == 0)) {  // our own libraries instead of the guest's
         auto it = overlay_.find(g.substr(g.rfind('/') + 1));
         if (it != overlay_.end()) return it->second;

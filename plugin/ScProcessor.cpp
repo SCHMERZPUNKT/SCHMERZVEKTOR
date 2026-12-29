@@ -21,7 +21,8 @@ juce::PropertiesFile::Options settingsOptions() {
 juce::File dataFolder() { return juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile(".local/share/SCHMERZVEKTOR"); }
 }  // namespace
 
-ScProcessor::ScProcessor() : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)) {
+ScProcessor::ScProcessor()
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)), library_(sv::PresetLibrary::defaultRoot()) {
     settings_.setStorageParameters(settingsOptions());
     outputGain_ = new juce::AudioParameterFloat(juce::ParameterID{"outputGainDb", 1}, "Output Gain",
                                                 juce::NormalisableRange<float>(-24.0f, 24.0f, 0.1f), 0.0f,
@@ -33,7 +34,7 @@ ScProcessor::ScProcessor() : AudioProcessor(BusesProperties().withOutput("Output
         addParameter(ccParameters_[i]);
         ccParameters_[i]->addListener(this);
     }
-    loadPresetNames();
+    refreshLibrary();
     runroot_ = dataFolder().getChildFile("run").getChildFile(juce::Uuid().toDashedString());
     runroot_.createDirectory();
 }
@@ -62,7 +63,7 @@ void ScProcessor::setRootfs(const juce::File& folder) {
         settings_.getUserSettings()->setValue("rootfs", folder.getFullPathName());
         settings_.saveIfNeeded();
     }
-    loadPresetNames();
+    refreshLibrary();
     startEngine();
 }
 
@@ -90,22 +91,67 @@ void ScProcessor::applyLatency() {  // makes the current choice (saved, or force
     setLatencySamples(static_cast<int>(std::lround(frames / ratio_)));
 }
 
-void ScProcessor::loadPresetNames() {
-    juce::StringArray names;
-    for (const auto& n : sv::Engine::findPresetNames(rootfs().getFullPathName().toStdString())) names.add(juce::String::fromUTF8(n.c_str()));
-    const std::lock_guard lk(presetMutex_);
-    presetNames_ = names;
+void ScProcessor::refreshLibrary() {
+    const std::string folder = sv::Engine::findPresetFolder(rootfs().getFullPathName().toStdString());
+    library_.setFactoryFolder(folder);
+    library_.rescan();
+    {
+        const std::lock_guard lk(presetMutex_);
+        programs_ = library_.entries();
+    }
+    updateHostDisplay(juce::AudioProcessor::ChangeDetails().withProgramChanged(true));
 }
-juce::StringArray ScProcessor::presetNames() const { const std::lock_guard lk(presetMutex_); return presetNames_; }
-int ScProcessor::getNumPrograms() { const std::lock_guard lk(presetMutex_); return std::max(1, presetNames_.size()); }
+
+int ScProcessor::getNumPrograms() { const std::lock_guard lk(presetMutex_); return std::max<int>(1, static_cast<int>(programs_.size())); }
+
 const juce::String ScProcessor::getProgramName(int index) {
     const std::lock_guard lk(presetMutex_);
-    return index >= 0 && index < presetNames_.size() ? presetNames_[index] : juce::String(index == 0 ? "Initial" : "");
+    return index >= 0 && index < static_cast<int>(programs_.size()) ? juce::String::fromUTF8(programs_[static_cast<std::size_t>(index)].name.c_str()) : juce::String();
 }
-void ScProcessor::setCurrentProgram(int index) {
-    if (index < 0 || index >= getNumPrograms()) return;
-    currentProgram_ = index;
-    pendingProgram_ = index;  // sent from the audio thread, with the next block
+
+juce::String ScProcessor::selectedName() const { const std::lock_guard lk(presetMutex_); return selectedName_; }
+
+void ScProcessor::setCurrentProgram(int index) {  // from the host: the same as choosing it in the browser
+    sv::PresetLibrary::Entry entry;
+    {
+        const std::lock_guard lk(presetMutex_);
+        if (index < 0 || index >= static_cast<int>(programs_.size())) return;
+        entry = programs_[static_cast<std::size_t>(index)];
+    }
+    loadLibraryPreset(entry);
+}
+
+// Reads the preset, stores it as the file the instrument is served as its preset 150, and has the audio thread select it. The instrument
+// loads it in 10 to 50 ms, replacing its knob values. (The plugin's ten knob parameters do not follow that; a value the host changes later is sent, after a short pause so it is not overwritten.)
+juce::String ScProcessor::loadLibraryPreset(const sv::PresetLibrary::Entry& entry) {
+    std::string text;
+    try {
+        text = library_.load(entry);
+    } catch (const std::exception& e) {
+        return juce::String("Cannot load ") + juce::String::fromUTF8(entry.name.c_str()) + ": " + e.what();
+    }
+    int index = -1;
+    for (std::size_t i = 0; i < library_.entries().size(); ++i)
+        if (library_.entries()[i].file == entry.file) { index = static_cast<int>(i); break; }
+    {
+        const std::lock_guard lk(presetMutex_);
+        selectedText_ = text;
+        selectedName_ = juce::String::fromUTF8(entry.name.c_str());
+    }
+    selected_ = index;
+    if (started_ && !engine_.storePreset(text)) return "Cannot store the preset for the instrument";
+    presetPending_ = true;
+    return {};
+}
+
+bool ScProcessor::browserVisible() const {
+    if (const char* forced = std::getenv("SCHMERZVEKTOR_BROWSER")) return std::atoi(forced) != 0;  // for tests: not saved
+    auto& self = const_cast<ScProcessor&>(*this);
+    return self.settings_.getUserSettings()->getBoolValue("browserVisible", true);
+}
+void ScProcessor::setBrowserVisible(bool visible) {
+    settings_.getUserSettings()->setValue("browserVisible", visible);
+    settings_.saveIfNeeded();
 }
 
 void ScProcessor::parameterValueChanged(int index, float) {
@@ -125,6 +171,9 @@ void ScProcessor::startEngine() {
     if (!rootfs().getChildFile("root").isDirectory()) return;  // nothing to run yet: the status line says so
     resendAll_ = true;
     engine_.start(std::move(config));
+    std::string text;
+    { const std::lock_guard lk(presetMutex_); text = selectedText_; }
+    if (!text.empty()) engine_.storePreset(text);  // chosen before the instrument started, or saved with the project
 }
 
 void ScProcessor::prepareToPlay(double sampleRate, int samplesPerBlock) {
@@ -194,12 +243,10 @@ void ScProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffe
     if (resendAll_.exchange(false)) {  // a fresh instrument is at its own initial values and preset
         for (std::size_t i = 0; i < ccParameters_.size(); ++i)
             if (ccParameters_[i]->get() != kCcControls[i].initial) ccDirty_[i] = true;
-        if (currentProgram_.load() > 0) pendingProgram_ = currentProgram_.load();
+        { const std::lock_guard lk(presetMutex_); if (!selectedText_.empty()) presetPending_ = true; }
     }
-    if (const int program = pendingProgram_.exchange(-1); program >= 0) {
-        const std::uint8_t bank[3] = {0xB0, 0, static_cast<std::uint8_t>(program / 50)}, change[2] = {0xC0, static_cast<std::uint8_t>(program % 50)};
-        engine_.sendMidi(bank, 3, -fifoCount_);
-        engine_.sendMidi(change, 2, -fifoCount_);
+    if (presetPending_.exchange(false)) {
+        engine_.selectStoredPreset(-fifoCount_);
         holdFrames_ = 0.3 * getSampleRate();  // the preset replaces the knob values: re-send ours after it has loaded
     }
     if (holdFrames_ > 0) holdFrames_ -= frames;
@@ -286,7 +333,15 @@ void ScProcessor::getStateInformation(juce::MemoryBlock& destData) {
     juce::ValueTree state("SchmerzVektor");
     state.setProperty("version", kStateVersion, nullptr);
     state.setProperty("outputGainDb", outputGain_->get(), nullptr);
-    state.setProperty("program", currentProgram_.load(), nullptr);
+    {
+        const std::lock_guard lk(presetMutex_);
+        if (!selectedText_.empty()) {  // the loaded preset itself, so the project does not depend on the library staying as it is
+            juce::ValueTree child("preset");
+            child.setProperty("name", selectedName_, nullptr);
+            child.setProperty("text", juce::String::fromUTF8(selectedText_.c_str()), nullptr);
+            state.appendChild(child, nullptr);
+        }
+    }
     for (std::size_t i = 0; i < ccParameters_.size(); ++i) state.setProperty("cc" + juce::String(kCcControls[i].cc), ccParameters_[i]->get(), nullptr);
     {
         const std::lock_guard life(lifeMutex_);
@@ -305,7 +360,14 @@ void ScProcessor::setStateInformation(const void* data, int sizeInBytes) {
     for (std::size_t i = 0; i < ccParameters_.size(); ++i)
         if (const juce::var v = state.getProperty("cc" + juce::String(kCcControls[i].cc)); !v.isVoid()) *ccParameters_[i] = static_cast<int>(v);
     restoringState_ = false;
-    if (const juce::var program = state.getProperty("program"); !program.isVoid()) currentProgram_ = juce::jmax(0, static_cast<int>(program));
+    for (const auto& child : state)
+        if (child.hasType("preset")) {
+            const std::lock_guard lk(presetMutex_);
+            selectedName_ = child.getProperty("name").toString();
+            selectedText_ = child.getProperty("text").toString().toStdString();
+            selected_ = -1;
+            for (std::size_t i = 0; i < programs_.size(); ++i) if (programs_[i].name == selectedName_.toStdString()) { selected_ = static_cast<int>(i); break; }
+        }
     resendAll_ = true;  // the restored values go to the instrument once it runs
     bool running;
     {

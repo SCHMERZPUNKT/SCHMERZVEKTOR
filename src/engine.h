@@ -35,6 +35,8 @@ public:
     static std::string findProgram(const std::string& rootfs);
     // The names of the instrument's factory presets, in order (preset n is program n % 50 of bank n / 50), read from its files; empty if none.
     static std::vector<std::string> findPresetNames(const std::string& rootfs);
+    // The instrument's own folder of factory presets (host path), or empty.
+    static std::string findPresetFolder(const std::string& rootfs);
 
     Engine() { for (auto& x : led_) x = -1; }
     ~Engine() { stop(); }
@@ -90,6 +92,12 @@ public:
     // keeping up), and CPU cores used by the instrument's threads (guest threads and the render thread).
     struct Load { double render = 0, cores = 0; };
     Load takeLoad();
+    // Loading a preset from the library. The text is stored as a file the instrument is served as its preset 150 (the last factory one: the
+    // library has every factory preset, that one included, and loads all of them this way), then selected with bank select 2 and program 49.
+    // storePreset writes the file (not for the audio thread); selectStoredPreset sends the MIDI (fine on the audio thread). Until a preset is
+    // stored, preset 150 is the instrument's own.
+    bool storePreset(const std::string& text);
+    void selectStoredPreset(double framesAhead = 0);
     void resetStats() { underruns_ = slow_ = slowestUs_ = totalUs_ = blocks_ = 0; }
     double averageBlockMs() const { const auto n = blocks_.load(); return n ? totalUs_.load() / 1000.0 / n : 0.0; }  // time to render one block of kBlock frames
     // (time since start in ms, block duration in ms) of the blocks that took over 10 ms: JIT compilation and other stalls
@@ -102,6 +110,7 @@ private:
     std::size_t available() const { return static_cast<std::size_t>(written_.load() - read_.load()); }
 
     Config cfg_;
+    bool touchBlocked_ = false;                      // the finger that is down started in (or ran into) the blocked corner
     std::unique_ptr<Process> proc_;
     std::mutex procMu_;                              // guards proc_ against use (screen, touch) while it is replaced
     std::thread guestThread_, producer_;

@@ -16,12 +16,12 @@ public:
     static constexpr int kWidth = 1543, kHeight = 940;
     explicit PanelView(ScProcessor& owner);
     ~PanelView() override;
-    void paint(juce::Graphics& g) override;
     void refresh();  // pulls LED states and knob values from the instrument; repaints what changed
     juce::Rectangle<int> screenArea() const { return {369, 162, 800, 480}; }  // where the editor puts the touchscreen (panel coordinates)
 
 private:
-    struct Knob; struct Switch; struct Button;
+    struct Backdrop; struct Labels; struct Knob; struct Switch; struct Button; struct LedLayer;
     ScProcessor& processor_;
+    juce::Image knobs_, switches_, buttons_, leds_;  // sprite sheets, shared by the controls
     std::vector<std::unique_ptr<juce::Component>> controls_;
 };

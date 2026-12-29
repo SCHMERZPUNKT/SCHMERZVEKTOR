@@ -30,6 +30,33 @@ std::string Engine::findProgram(const std::string& rootfs) {
     return best;
 }
 
+std::string Engine::findPresetFolder(const std::string& rootfs) {
+    namespace fs = std::filesystem;
+    const std::string program = findProgram(rootfs);
+    if (program.empty()) return {};
+    const fs::path dir = (fs::path(rootfs) / program.substr(1)).parent_path() / "presets";
+    std::error_code ec;
+    return fs::is_directory(dir, ec) ? dir.string() : std::string();
+}
+
+bool Engine::storePreset(const std::string& text) {
+    const std::string path = cfg_.runroot + "/scratch.preset";
+    {
+        std::ofstream f(path + ".new", std::ios::binary | std::ios::trunc);
+        f << text;
+        if (!f) return false;
+    }
+    std::error_code ec;
+    std::filesystem::rename(path + ".new", path, ec);  // the instrument sees the old file or the new one, never half of one
+    return !ec;
+}
+
+void Engine::selectStoredPreset(double framesAhead) {
+    const std::uint8_t bank[3] = {0xB0, 0, 2}, change[2] = {0xC0, 49};
+    sendMidi(bank, 3, framesAhead);
+    sendMidi(change, 2, framesAhead);
+}
+
 std::vector<std::string> Engine::findPresetNames(const std::string& rootfs) {
     namespace fs = std::filesystem;
     std::vector<std::string> names;
@@ -87,6 +114,7 @@ void Engine::start(Config c) {
         proc_ = std::make_unique<Process>(std::move(o));
         p = proc_.get();
         p->setScreenVisible(screenVisible_);
+        p->setScratchPreset(cfg_.runroot + "/scratch.preset");  // used only once a preset has been stored there
     }
     guestThread_ = std::thread([this, p] {
         const int rc = p->run();
@@ -290,9 +318,27 @@ bool Engine::readParam(int cc, float& value) {
 }
 
 bool Engine::frame(std::vector<std::uint32_t>& argb, int& w, int& h, std::uint64_t& seen) { std::lock_guard lk(procMu_); return proc_ && proc_->frame(argb, w, h, seen); }
-void Engine::touchDown(int slot, int id, int x, int y) { std::lock_guard lk(procMu_); if (proc_) proc_->touchDown(slot, id, x, y); }
-void Engine::touchMove(int slot, int x, int y) { std::lock_guard lk(procMu_); if (proc_) proc_->touchMove(slot, x, y); }
-void Engine::touchUp(int slot) { std::lock_guard lk(procMu_); if (proc_) proc_->touchUp(slot); }
+// The instrument's own preset page is reached from an icon at the bottom right of one of its screens. Presets are loaded through the library
+// instead (the instrument would not tell the plugin what it loaded there), so touches on that corner are dropped. The strip along the bottom
+// of the main screen that reaches under it is display only (checked: dragging on it changed nothing).
+static bool inPresetCorner(int x, int y) { return x >= 700 && y >= 425; }
+
+void Engine::touchDown(int slot, int id, int x, int y) {
+    std::lock_guard lk(procMu_);
+    touchBlocked_ = inPresetCorner(x, y);
+    if (proc_ && !touchBlocked_) proc_->touchDown(slot, id, x, y);
+}
+void Engine::touchMove(int slot, int x, int y) {
+    std::lock_guard lk(procMu_);
+    if (!proc_ || touchBlocked_) return;
+    if (inPresetCorner(x, y)) { proc_->touchUp(slot); touchBlocked_ = true; return; }  // a drag that runs into the corner ends there
+    proc_->touchMove(slot, x, y);
+}
+void Engine::touchUp(int slot) {
+    std::lock_guard lk(procMu_);
+    if (proc_ && !touchBlocked_) proc_->touchUp(slot);
+    touchBlocked_ = false;
+}
 
 double Engine::cpuSeconds() {
     double total = 0;

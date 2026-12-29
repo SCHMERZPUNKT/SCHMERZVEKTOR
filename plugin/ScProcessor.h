@@ -9,6 +9,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include "engine.h"
+#include "preset_library.h"
 
 // The plugin: the emulated instrument (sv::Engine) as a synth. Host MIDI goes to the instrument's external MIDI input, its
 // 48 kHz stereo output is resampled to the host rate, and its touchscreen is the editor. The engine renders a little ahead
@@ -38,15 +39,23 @@ public:
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
-    // The instrument's factory presets, as host programs: preset n is program n % 50 in bank n / 50 (bank select, controller 0, then a
-    // program change on its external input). Only what the plugin selected is known: a preset loaded on the instrument's own screen
-    // is not reported by it. See docs/findings-presets.md.
+    // The preset library (factory presets from the instrument's own folder, the library folder, added sources) as the host's programs.
+    // Every preset, the factory ones too, is loaded through one scratch slot (Engine::storePreset), so the plugin always knows which one is
+    // loaded; the instrument's own preset page is blocked for that reason. See docs/findings-presets.md.
     int getNumPrograms() override;
-    int getCurrentProgram() override { return currentProgram_.load(); }
+    int getCurrentProgram() override { return juce::jmax(0, selected_.load()); }
     void setCurrentProgram(int index) override;
     const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
-    juce::StringArray presetNames() const;
+
+    // For the editor (message thread).
+    sv::PresetLibrary& library() { return library_; }
+    void refreshLibrary();                                       // rescans the sources and tells the host the program list changed
+    juce::String loadLibraryPreset(const sv::PresetLibrary::Entry& entry);  // returns an error message, or an empty string
+    int selectedEntry() const { return selected_.load(); }       // index into library().entries(), -1 if none chosen
+    juce::String selectedName() const;
+    bool browserVisible() const;
+    void setBrowserVisible(bool visible);
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*, int) override;
 
@@ -78,11 +87,14 @@ private:
     std::array<std::atomic<bool>, kCcControls.size()> ccDirty_{};
     std::atomic<bool> resendAll_{true};              // after the instrument (re)starts, send the controls that are not at their initial value
     std::atomic<bool> restoringState_{false};
-    mutable std::mutex presetMutex_;
-    juce::StringArray presetNames_;
-    std::atomic<int> currentProgram_{0}, pendingProgram_{-1};
+    sv::PresetLibrary library_;
+    mutable std::mutex presetMutex_;                 // guards the host's view of the library and the loaded preset's text
+    std::vector<sv::PresetLibrary::Entry> programs_; // a copy of library_.entries() for the host's threads
+    std::atomic<int> selected_{-1};
+    juce::String selectedName_;
+    std::string selectedText_;                       // the loaded preset's text, saved with the project
+    std::atomic<bool> presetPending_{false};         // selectStoredPreset is due on the audio thread
     double holdFrames_ = 0;                          // host frames to wait after a preset is sent before the knob values are re-sent
-    void loadPresetNames();
     juce::File runroot_;                             // this instance's writable /tmp for the instrument
 
     juce::SpinLock engineLock_;                      // the audio thread only try-locks it; held while the engine is (re)started
