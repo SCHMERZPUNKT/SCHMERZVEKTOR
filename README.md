@@ -1,0 +1,67 @@
+# SCHMERZVECTOR
+
+A personal, educational project: run a hybrid hardware synthesiser's own firmware (a 32-bit ARM Linux userland) under
+emulation and put it in a plugin. Not for sale, distribution or commercial use. The repository is private.
+
+No firmware, image, binary or asset from the manufacturer is included or ever committed. You supply the firmware image
+the manufacturer publishes; the project only reads it, and unpacks it to a directory outside this repository
+(`~/.local/share/SCHMERZVECTOR/`). The manufacturer's name, logo and branding are not used in the plugin or its UI.
+
+## Status: a working plugin, tested headlessly only
+
+Nothing has been run in a DAW. What has been run, and what was found, is in the findings under `docs/`:
+
+- The instrument's own Linux userland runs under Dynarmic (ARMv8 AArch32 with NEON) with a Linux syscall layer written
+  here (`src/userland.cpp`); [boot trace](docs/findings-boot-trace.md).
+- Its audio, graphics, image and font libraries are replaced by small generated libraries whose calls the host implements
+  (`stubs/guestlibs.s`, `src/jack_hle.cpp`, `src/sdl_hle.cpp`); [audio](docs/findings-audio.md), [screen and touch](docs/findings-screen-touch.md).
+- `sv::Engine` wraps it for a plugin; [engine](docs/findings-engine.md). The JUCE plugin is in `plugin/`; [plugin](docs/findings-plugin.md),
+  [what can be controlled](docs/findings-controls.md).
+- A rendered note is bit-identical from run to run and with either graphics layer; the pitch is right; presets load by touch.
+- Speed, one Apple-silicon Mac under heavy load: the audio path needs about 2.2 ms per 2.67 ms of audio and a look-ahead buffer
+  (21 to 171 ms, default 43 ms) absorbs the stalls; underruns still happened in some runs at the shorter settings.
+
+Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the front-panel link (so most sound
+parameters can only be reached by loading presets), MIDI output, host MIDI clock, several instances. The NEON check covers
+translation only; the output was never compared with a real device.
+
+## The plugin
+
+`SCHMERZVECTOR` is a JUCE 8 synth plugin (VST3, AU, standalone; stereo out, MIDI in). Its editor is the instrument's own
+800x480 touchscreen at 1:1 (the mouse is a finger) with a piano under it. The instrument runs inside the plugin; the
+filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen once with the editor's `folder` button (default
+`~/.local/share/SCHMERZVECTOR/rootfs`, or `$SCHMERZVECTOR_ROOTFS`). Nothing of the manufacturer's is inside the plugin.
+
+- Latency: the engine renders 1024 to 8192 frames ahead (21 to 171 ms, default 43 ms, `latency` button); the plugin reports it to the host.
+- Start-up takes about 2 s (the instrument boots, then plays a chord to itself to warm up).
+- State: the files the instrument keeps under its `/tmp` (its settings and the presets saved in it) are saved with the project.
+  Unsaved changes to the current sound are only in its memory and are **not** saved: store them as a preset on the instrument.
+- What you can do from the plugin: play it (MIDI, the piano), choose and load presets on its touchscreen, move the orbit pad, tap its
+  selectors, and automate ten knobs (envelope, effect levels, volume) as host parameters. The on-screen knobs cannot be dragged
+  and the hardware's other knobs (filters, oscillators) need its front-panel link, which is not done; see
+  [docs/findings-controls.md](docs/findings-controls.md).
+- Not done: MIDI clock from the host transport, the front-panel link, resizing the window, MPE
+  testing, front-panel (hardware controller) input.
+
+## Build and run
+
+    brew install cmake ninja            # plus Docker, for unpacking the image
+    scripts/fetch-deps.sh               # pinned Dynarmic into external/
+    cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+    cmake --build build --target svtrace
+    cmake --build build --target SCHMERZVECTOR_VST3    # also SCHMERZVECTOR_AU, SCHMERZVECTOR_Standalone, plugintest
+    scripts/extract-rootfs.sh /path/to/firmware.img      # -> ~/.local/share/SCHMERZVECTOR/rootfs
+    build/svtrace ~/.local/share/SCHMERZVECTOR/rootfs <guest path of the synth program>
+
+For audio: `SV_JACK_SECONDS=5 SV_NOTE=60 SV_EXT=1 SV_WAV=out.wav build/svtrace ...` pulls five seconds and writes a
+32-bit float WAV (`SV_JACK_FREE=1` runs faster than real time to measure speed; `SV_PROF=1` prints where the guest
+spends time). `SV_NOTE` is a comma list; `SV_EXT=1` sends to the external MIDI input.
+
+For the screen: `SV_SHOT=2,5` saves PNGs of the screen at those seconds and `SV_TOUCH="3:680,337:0.4"` taps (680,337)
+at 3 s for 0.4 s (`x:y` in 800x480 screen pixels), both into `~/.local/share/SCHMERZVECTOR/shots`. `SV_GUEST_SDL=1`
+runs the guest's own graphics libraries instead of ours.
+
+`svtrace` prints one line per syscall to stderr (`SV_QUIET=1` silences it). Guest stdout goes to stdout. The guest's
+writable `/tmp` and `/run` live in `~/.local/share/SCHMERZVECTOR/run`.
+
+The version is set once, in `project(... VERSION ...)` in `CMakeLists.txt`. See [CHANGELOG.md](CHANGELOG.md).

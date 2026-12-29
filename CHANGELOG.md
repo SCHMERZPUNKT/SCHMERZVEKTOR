@@ -1,0 +1,36 @@
+# Changelog
+
+The version is set once, in `project(... VERSION x.y.z)` in `CMakeLists.txt`.
+
+## Unreleased
+
+- `svtrace`: headless user-mode runner. Loads an ARM Linux program and its dynamic loader from an unpacked root
+  filesystem, runs them on Dynarmic (ARMv8 mode), and logs every syscall. Implemented: brk/mmap/mprotect, files and
+  directories-as-paths (read-only root, writable `/tmp` and `/run`), threads via `clone`, futexes, `vfork`-style
+  `clone` with `execve` answered from a command table, poll/sleep/clock calls, and the ARM thread pointer.
+- `scripts/fetch-deps.sh` (pinned Dynarmic), `scripts/extract-rootfs.sh` (unpacks the image's root filesystem outside
+  the repo; verified identical to a manual extraction).
+- `docs/findings-boot-trace.md`: what the first headless boots showed.
+- Audio: the guest's audio-server client library is replaced by a generated stub (`stubs/libjack.s`, assembled with the
+  host clang by `scripts/gen-jack-stub.sh`; `src/jack_hle.cpp` writes it as an ELF `.so` and handles its traps). Ports,
+  MIDI buffers, activation and a driver thread that runs the process callback on a real guest thread.
+- `svtrace` audio driver (`SV_JACK_SECONDS` etc.): pulls blocks, feeds MIDI, times them, writes a WAV, optional PC profiler.
+- The guest starts with FPSCR flush-to-zero + default-NaN (`Options::fpscr`), which made rendering 1.7x faster; output was
+  bit-identical to the IEEE-mode render for the one patch and note tested.
+- `docs/findings-audio.md`.
+- Screen: the guest's graphics, image and font libraries are replaced by generated stubs (`src/sdl_hle.cpp`): software
+  rasteriser, PNG (stb_image), text (stb_truetype), render targets, blend modes. `Process::frame()` hands out the
+  presented frame; presentation is paced to 60 fps. `scripts/fetch-deps.sh` also fetches the pinned stb headers.
+- Touch: `Process::touchDown/Move/Up` inject Linux multi-touch (protocol B) events; `svtrace` can script taps and screenshots.
+- `docs/findings-screen-touch.md`.
+- `sv::Engine` (src/engine.*): the instrument as a unit: producer thread rendering ahead into a ring buffer, timestamped MIDI,
+  screen and touch, JIT warm-up at start, clean stop. `tools/enginetest.cpp` drives it like a host. Process shutdown made
+  real (interruptible sleeps and polls, joined threads, wait queues cleared); translated-code cache per thread cut from
+  128 MiB to 16 MiB (running footprint 1.5 GB -> 300 MB). `docs/findings-engine.md`.
+- Plugin (`plugin/`, JUCE 8.0.15): VST3, AU and standalone synth. Output resampled to the host rate, MIDI into the
+  instrument's external input, the touchscreen as the editor (mouse = finger) with a piano under it, latency choice,
+  instrument filesystem chosen once as a global setting, project state carries the files the instrument writes to its /tmp.
+  `tools/plugintest.cpp` hosts the VST3 headlessly.
+- Ten host parameters for the knobs that answer to MIDI controllers on the instrument's external input (found by probing,
+  `docs/findings-controls.md`); sent when changed and again after the instrument starts. `svtrace` got drag, controller and
+  probe scripting (`SV_DRAG`, `SV_CC`, `SV_PROBE`). `docs/findings-plugin.md`.

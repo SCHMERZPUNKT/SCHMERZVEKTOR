@@ -1,0 +1,11 @@
+build*/
+external/
+# vendor material: user-supplied, never commit
+*.img
+*.bz2
+*.ext
+*.fat
+rootfs/
+__pycache__/
+*.pyc
+.cache/

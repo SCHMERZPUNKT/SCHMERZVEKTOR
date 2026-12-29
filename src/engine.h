@@ -1,0 +1,98 @@
+// The emulated instrument as a unit a plugin (or a test tool) can start, feed MIDI and touch, and read audio and the screen
+// from. Runs the guest on its own threads; a producer thread renders 128-frame blocks ahead of the reader into a ring buffer,
+// so the reader (a host's audio callback) never waits on the emulation unless it asks to (offline rendering).
+#pragma once
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "userland.h"
+
+namespace sv {
+class Engine {
+public:
+    static constexpr int kSampleRate = 48000;   // the guest's rate
+    static constexpr u32 kBlock = 128;          // frames per process cycle, as on the device
+    static constexpr u32 kWarmupBlocks = 700;   // about 2 s of audio rendered and thrown away at start
+
+    struct Config {
+        std::string rootfs;                      // unpacked root filesystem of the guest
+        std::string runroot;                     // writable directory behind the guest's /tmp and /run (created)
+        std::string program;                     // guest path of the instrument program; empty: found in the filesystem (findProgram)
+        std::size_t targetFill = 1024;           // frames rendered ahead of the reader
+        bool trace = false;
+    };
+    enum class State { Stopped, Starting, Running, Failed };
+
+    // The instrument program is the largest 32-bit ARM executable under <rootfs>/root/*/bin; returns its guest path, or empty.
+    static std::string findProgram(const std::string& rootfs);
+
+    Engine() = default;
+    ~Engine() { stop(); }
+    Engine(const Engine&) = delete;
+
+    void start(Config c);                        // returns at once; see state()
+    void stop();
+    State state() const { return state_.load(); }
+    std::string status() const;                  // one line for a status display
+
+    // Audio. readAudio takes what is ready and fills the rest with silence (counted as an underrun when the engine is running);
+    // readAudioWaiting waits up to timeoutMs for the engine instead (for offline rendering).
+    std::size_t readAudio(float* left, float* right, std::size_t frames);
+    std::size_t readAudioWaiting(float* left, float* right, std::size_t frames, int timeoutMs);
+    void setTargetFill(std::size_t frames) { target_ = frames; }
+    std::size_t targetFill() const { return target_; }
+
+    // MIDI for the instrument's external input. `framesAhead` places it that many output frames after the next block to be
+    // rendered, which is where the reader will be after `targetFill` frames; use the position inside the host block.
+    void sendMidi(const std::uint8_t* data, std::size_t size, double framesAhead = 0);
+
+    // Screen and touch (800x480), see Process.
+    bool frame(std::vector<std::uint32_t>& argb, int& w, int& h, std::uint64_t& seen);
+    void touchDown(int slot, int trackingId, int x, int y);
+    void touchMove(int slot, int x, int y);
+    void touchUp(int slot);
+
+    std::uint64_t underruns() const { return underruns_.load(); }
+    std::uint64_t slowBlocks() const { return slow_.load(); }       // blocks that took longer than their own duration
+    double slowestBlockMs() const { return slowestUs_.load() / 1000.0; }
+    // (time since start in ms, block duration in ms) of the blocks that took over 10 ms: JIT compilation and other stalls
+    std::vector<std::pair<double, double>> stallLog() { std::lock_guard lk(statusMu_); return stalls_; }
+    std::vector<std::pair<double, double>> underrunLog() { std::lock_guard lk(statusMu_); return underrunLog_; }
+    const std::string& runroot() const { return cfg_.runroot; }
+
+private:
+    void produce();
+    std::size_t available() const { return static_cast<std::size_t>(written_.load() - read_.load()); }
+
+    Config cfg_;
+    std::unique_ptr<Process> proc_;
+    std::mutex procMu_;                              // guards proc_ against use (screen, touch) while it is replaced
+    std::thread guestThread_, producer_;
+    std::atomic<State> state_{State::Stopped};
+    mutable std::mutex statusMu_;
+    std::string failure_;
+    std::vector<std::pair<double, double>> stalls_;
+    std::vector<std::pair<double, double>> underrunLog_;  // (time since start in ms, frames missing)
+    std::chrono::steady_clock::time_point startedAt_;
+    std::atomic<bool> stopping_{false};
+    std::atomic<std::size_t> target_{1024};
+
+    static constexpr std::size_t kRing = 1 << 15;   // frames
+    std::vector<float> ring_[2];
+    std::atomic<std::uint64_t> written_{0}, read_{0};
+    std::mutex waitMu_;
+    std::condition_variable waitCv_;
+    std::atomic<std::uint64_t> underruns_{0}, slow_{0}, slowestUs_{0};
+
+    struct Pending { std::uint64_t at; std::vector<std::uint8_t> data; };
+    std::mutex midiMu_;
+    std::vector<Pending> midi_;
+    std::atomic<std::uint64_t> produced_{0};         // frames rendered so far: where the next block starts
+};
+}  // namespace sv
