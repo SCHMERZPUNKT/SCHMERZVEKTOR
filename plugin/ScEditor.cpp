@@ -30,13 +30,19 @@ juce::Point<int> ScreenView::toScreen(const juce::MouseEvent& e) const {
 
 void ScreenView::mouseDown(const juce::MouseEvent& e) {
     const auto p = toScreen(e);
+    downInCorner_ = p.x >= 700 && p.y >= 425;  // same corner the engine drops
     processor_.engine().touchDown(0, trackingId_++, p.x, p.y);
 }
 void ScreenView::mouseDrag(const juce::MouseEvent& e) {
     const auto p = toScreen(e);
     processor_.engine().touchMove(0, p.x, p.y);
 }
-void ScreenView::mouseUp(const juce::MouseEvent&) { processor_.engine().touchUp(0); }
+void ScreenView::mouseUp(const juce::MouseEvent& e) {
+    processor_.engine().touchUp(0);
+    const auto p = toScreen(e);
+    if (downInCorner_ && p.x >= 700 && p.y >= 425 && onPresetCorner) onPresetCorner();
+    downInCorner_ = false;
+}
 
 PianoView::PianoView(juce::MidiKeyboardState& state)
     : art_(juce::ImageCache::getFromMemory(SvArt::keys_png, SvArt::keys_pngSize)), keys_(state, juce::MidiKeyboardComponent::horizontalKeyboard) {
@@ -120,6 +126,7 @@ ScEditor::ScEditor(ScProcessor& owner)
     library_.setToggleState(owner.browserVisible(), juce::dontSendNotification);
     library_.setTooltip("Show or hide the preset library");
     library_.onClick = [this] { showBrowser(library_.getToggleState(), true); };
+    screen_.onPresetCorner = [this] { library_.setToggleState(!library_.getToggleState(), juce::dontSendNotification); showBrowser(library_.getToggleState(), true); };
     keys_.draw = [](juce::Graphics& g, juce::Rectangle<float> r, bool over, bool, bool on) { bar::drawPillButton(g, r, "KEYBOARD", bar::font(10.5f, 2, 0.14f), over, on); };
     keys_.setClickingTogglesState(true);
     keys_.setToggleState(owner.keyboardVisible(), juce::dontSendNotification);

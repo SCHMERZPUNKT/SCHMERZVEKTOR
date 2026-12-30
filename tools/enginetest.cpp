@@ -142,6 +142,14 @@ int main(int argc, char** argv) {
         for (int t = 0; t < 1500; t += 10) { engine.readAudio(a.data(), b.data(), 512); std::this_thread::sleep_for(std::chrono::microseconds(10667)); }
         engine.resetStats();
     }
+    if (const char* sw = std::getenv("ET_SW")) {  // "65:0,72:1": panel switches (controller:value) before the run
+        std::vector<float> a(512), b(512);
+        for (const char* c = sw; *c;) {
+            int k = 0, v = 0;
+            if (std::sscanf(c, "%d:%d", &k, &v) == 2) { engine.panelSwitch(k, v); for (int t = 0; t < 400; t += 10) { engine.readAudio(a.data(), b.data(), 512); std::this_thread::sleep_for(std::chrono::microseconds(10667)); } }
+            while (*c && *c != ',') ++c; if (*c) ++c;
+        }
+    }
     const sv::u64 insn0 = engine.guestInstructions();
     const double cpu0 = cpuSeconds();
     const auto threads0 = engine.guestCpuSeconds();

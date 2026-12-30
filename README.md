@@ -26,12 +26,12 @@ Nothing has been run in a DAW. What has been run, and what was found:
 - Speed, one Apple-silicon Mac under heavy load: the audio path needs about 2.2 ms per 2.67 ms of audio and a look-ahead buffer
   (21 to 171 ms, default 43 ms) absorbs the stalls; underruns still happened in some runs at the shorter settings.
 
-Not done or not checked: the DAW, AU validation, the standalone app, the mouse in the editor, the host tempo in a real DAW, MIDI output, several instances. The NEON check covers
+Not done or not checked: the DAW, the mouse in the editor, the host tempo in a real DAW, MIDI output, several instances. The NEON check covers
 translation only; the output was never compared with a real device.
 
 ## The plugin
 
-`SCHMERZVEKTOR` is a JUCE 8 synth plugin (VST3, AU, standalone; stereo out, MIDI in). Its editor is the instrument's front panel
+`SCHMERZVEKTOR` is a JUCE 8 synth plugin (VST3 only; stereo out, MIDI in). Its editor is the instrument's front panel
 with its 800x480 touchscreen in the middle (the mouse is a finger) and a piano under it; the window scales. The instrument runs inside the plugin; the
 filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen once with the editor's `folder` button (default
 `~/.local/share/SCHMERZVEKTOR/rootfs`, or `$SCHMERZVEKTOR_ROOTFS`). Nothing of the manufacturer's is inside the plugin.
@@ -50,11 +50,13 @@ filesystem it runs from is the one `scripts/extract-rootfs.sh` makes, chosen onc
 
 ## Build and run
 
+Step by step, for a person or a coding agent: [INSTALL.md](INSTALL.md).
+
     brew install cmake ninja            # plus Docker, for unpacking the image
     scripts/fetch-deps.sh               # pinned Dynarmic into external/
     cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
     cmake --build build --target svtrace
-    cmake --build build --target SCHMERZVEKTOR_VST3    # also SCHMERZVEKTOR_AU, SCHMERZVEKTOR_Standalone, plugintest
+    cmake --build build --target SCHMERZVEKTOR_VST3    # also plugintest, uisnapshot
     scripts/extract-rootfs.sh /path/to/firmware.img      # -> ~/.local/share/SCHMERZVEKTOR/rootfs
     build/svtrace ~/.local/share/SCHMERZVEKTOR/rootfs <guest path of the synth program>
 

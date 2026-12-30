@@ -27,7 +27,7 @@ for h in stb_image.h stb_truetype.h stb_image_write.h; do
     [ -f "external/stb/$h" ] || curl -fsSL "https://raw.githubusercontent.com/nothings/stb/$STB_COMMIT/$h" -o "external/stb/$h"
 done
 
-# JUCE for the plugin (VST3, AU, standalone). Free use of JUCE 8 is under AGPLv3; this project is private and personal.
+# JUCE for the plugin (VST3). JUCE 8 is used under AGPLv3, as is this project.
 JUCE_TAG=8.0.15
 if [ ! -d external/JUCE ]; then
     git clone -q --depth 1 --branch "$JUCE_TAG" https://github.com/juce-framework/JUCE.git external/JUCE

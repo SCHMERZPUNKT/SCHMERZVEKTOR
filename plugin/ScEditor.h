@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <memory>
 
 #include <juce_audio_processors/juce_audio_processors.h>
@@ -19,6 +21,7 @@ public:
     void mouseDown(const juce::MouseEvent& e) override;
     void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
+    std::function<void()> onPresetCorner;  // a click on the corner where the instrument's own preset page icon is (its touches are dropped)
     bool refresh();  // takes the instrument's newest frame; true if there was one
     static constexpr int kWidth = 800, kHeight = 480;
 
@@ -28,6 +31,7 @@ private:
     juce::Image image_{juce::Image::ARGB, kWidth, kHeight, true};
     std::uint64_t seen_ = 0;
     int trackingId_ = 1;
+    bool downInCorner_ = false;
 };
 
 // The piano: the rendered keys as the background and a transparent keyboard on top that only shows pressed and hovered keys and the C labels.

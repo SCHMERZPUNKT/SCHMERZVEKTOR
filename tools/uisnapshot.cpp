@@ -2,6 +2,7 @@
 // uisnapshot <out.png> <seconds> <tapx,tapy|-> [dragx,dragy,dy]: a drag (editor pixels) goes to whatever control is there, e.g. a panel knob.
 // (x,y in the screen's own 800x480 coordinates; the tap goes through the editor's mouse handlers)
 #include <cstdio>
+#include <functional>
 #include <typeinfo>
 #include <cstdlib>
 
@@ -33,7 +34,10 @@ int main(int argc, char** argv) {
     int tapX = -1, tapY = -1;
     if (argc > 3) std::sscanf(argv[3], "%d,%d", &tapX, &tapY);
     ScreenView* screen = nullptr;
-    for (auto* child : editor->getChildren()) if (auto* s = dynamic_cast<ScreenView*>(child)) screen = s;
+    const std::function<void(juce::Component&)> find = [&](juce::Component& c) {  // the screen sits inside the editor's root component
+        for (auto* child : c.getChildren()) { if (auto* s = dynamic_cast<ScreenView*>(child)) screen = s; find(*child); }
+    };
+    find(*editor);
     int dragX = -1, dragY = 0, dragDy = 0;
     if (argc > 4) std::sscanf(argv[4], "%d,%d,%d", &dragX, &dragY, &dragDy);
     juce::AudioBuffer<float> audio(2, 512);

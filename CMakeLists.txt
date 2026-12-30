@@ -50,13 +50,12 @@ if (EXISTS ${CMAKE_SOURCE_DIR}/external/JUCE/CMakeLists.txt)
         COMPANY_NAME "SCHMERZPUNKT"
         PLUGIN_MANUFACTURER_CODE Schm
         PLUGIN_CODE Scvk
-        FORMATS VST3 AU Standalone
+        FORMATS VST3
         IS_SYNTH TRUE
         NEEDS_MIDI_INPUT TRUE
         NEEDS_MIDI_OUTPUT FALSE
         IS_MIDI_EFFECT FALSE
         VST3_CATEGORIES Instrument Synth
-        AU_MAIN_TYPE kAudioUnitType_MusicDevice
         COPY_PLUGIN_AFTER_BUILD FALSE)
     target_sources(SCHMERZVEKTOR PRIVATE plugin/ScProcessor.cpp plugin/ScEditor.cpp plugin/PanelView.cpp plugin/LibraryBrowser.cpp)
     target_include_directories(SCHMERZVEKTOR PRIVATE plugin ${CMAKE_BINARY_DIR}/generated)

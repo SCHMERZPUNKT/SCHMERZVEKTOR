@@ -7,6 +7,8 @@ version label. To release: bump the version, move the Unreleased entries under i
 ## Unreleased
 
 - Tempo follows the host: MIDI clock is sent from the host's tempo and the instrument is set to receive it (Tap on the panel no longer sets the tempo).
+- Clicking the bottom-right corner of the screen (where the instrument's preset-page icon is) opens and closes the library.
+- Only the VST3 is built now (the AU and standalone formats are dropped).
 - KEYBOARD pill in the top bar shows or hides the piano; the window shrinks or grows by its height and the choice is remembered.
 - New front panel from the design canvas: rendered chassis, sprite knobs (own viewing angle and knurl frames per knob), switches, buttons, LEDs with glow, the logo lockup, and a
   rendered piano with pressed/hover states. Artwork is in `plugin/art` and built into the plugin. Knob pointers follow the instrument's value; the five knobs that drive
